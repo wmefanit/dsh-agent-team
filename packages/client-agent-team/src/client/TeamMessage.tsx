@@ -6,6 +6,7 @@ import type { AgentTeamAttachmentApplication, AgentTeamProjectRef, AgentTeamMemb
 import type { TeamConversationProps } from './slots.ts'
 import type { ResolvedMemberRef } from './refs.ts'
 import { cachedAttachmentDataUrl, formatByteSize, invalidateAttachmentDataUrl, loadAttachmentPreview } from './attachment-preview.ts'
+import { useAttachmentPreview } from './TeamAttachmentPreviewPanel.tsx'
 import { copyText } from './clipboard.ts'
 import { cachedResolvedTaskRef, resolveUnknownTaskRefs, useResolvedTaskRefVersion, type ResolvedTaskRef } from './refs.ts'
 import { cachedResolvedThreadRef, resolveUnknownThreadRefs, useResolvedThreadRefVersion, type ResolvedThreadRef } from './refs.ts'
@@ -147,9 +148,18 @@ export const TeamMessage = memo(function TeamMessage({ senderName, memberId, hum
   const quoteAuthor = replyTo === undefined ? undefined : replyTo.senderName.replace(/^@/, '')
   const fallbackNames = unshownMentionNames(plan.fallbackNames, readerName, quoteAuthor)
   const displayBody = plan.displayBody
+  const attachmentPreview = useAttachmentPreview()
   const { attachmentMenu, setAttachmentMenu, attachmentStatus, openAttachmentNow, revealAttachment, openAttachmentWith, openAttachmentMenu } = useAttachmentActions(openAttachment, t)
+  const openAttachmentPrimary = useCallback((attachment: AgentTeamMessageAttachment): void => {
+    if (attachmentPreview !== undefined) {
+      attachmentPreview.openPreview(attachment)
+      return
+    }
+    openAttachmentNow(attachment)
+  }, [attachmentPreview, openAttachmentNow])
+  const canOpenAttachment = attachmentPreview !== undefined || openAttachment !== undefined
   const fileMentions = useMemo<MarkdownFileMentions | undefined>(() => {
-    if (attachments === undefined || attachments.length === 0 || openAttachment === undefined) return undefined
+    if (attachments === undefined || attachments.length === 0 || !canOpenAttachment) return undefined
     return {
       resolve(value) {
         const token = value.trim()
@@ -159,7 +169,7 @@ export const TeamMessage = memo(function TeamMessage({ senderName, memberId, hum
         if (matches.length !== 1) return undefined
         const attachment = matches[0]!
         return {
-          open: () => { openAttachmentNow(attachment) },
+          open: () => { openAttachmentPrimary(attachment) },
           label: t?.('openFileLabel', { name: attachment.name }) ?? `Open ${attachment.name}`,
           title: token,
           contextMenuProps: {
@@ -173,7 +183,7 @@ export const TeamMessage = memo(function TeamMessage({ senderName, memberId, hum
         }
       },
     }
-  }, [attachments, openAttachment, openAttachmentNow, openAttachmentMenu, t])
+  }, [attachments, canOpenAttachment, openAttachmentPrimary, openAttachmentMenu, t])
   const quoteExcerpt = replyTo === undefined ? undefined : plainGist(replyTo.excerpt)
   const { markdownRef, markdownLabels, taskLabel, renderRefs } = useResolvedBodyRefs({
     plan,
@@ -273,17 +283,16 @@ export const TeamMessage = memo(function TeamMessage({ senderName, memberId, hum
         {attachments !== undefined && attachments.length > 0 && <TeamAttachmentStrip
           attachments={attachments}
           {...(loadAttachment === undefined ? {} : { loadAttachment })}
-          {...(openAttachment === undefined ? {} : { onOpen: openAttachmentNow, onMenu: openAttachmentMenu })}
+          {...(canOpenAttachment ? { onOpen: openAttachmentPrimary, onMenu: openAttachmentMenu } : {})}
           {...(t === undefined ? {} : { t })}
         />}
         {attachmentStatus !== undefined && <div className={css.attachmentStatus} role="status">{attachmentStatus}</div>}
-        {attachmentMenu !== undefined && openAttachment !== undefined && <TeamAttachmentMenu
+        {attachmentMenu !== undefined && canOpenAttachment && <TeamAttachmentMenu
           attachment={attachmentMenu.attachment}
           point={{ x: attachmentMenu.x, y: attachmentMenu.y }}
-          loadApplications={loadAttachmentApplications}
-          onOpen={openAttachmentNow}
-          onOpenWith={openAttachmentWith}
-          onReveal={revealAttachment}
+          {...(loadAttachmentApplications === undefined ? {} : { loadApplications: loadAttachmentApplications })}
+          {...(attachmentPreview === undefined ? {} : { onPreview: attachmentPreview.openPreview, onSave: (file: AgentTeamMessageAttachment) => { void attachmentPreview.saveAttachment(file) } })}
+          {...(openAttachment === undefined ? {} : { onOpen: openAttachmentNow, onOpenWith: openAttachmentWith, onReveal: revealAttachment })}
           onClose={() => { setAttachmentMenu(undefined) }}
           {...(t === undefined ? {} : { t })}
         />}
@@ -669,19 +678,21 @@ function TeamAttachmentStrip({ attachments, loadAttachment, onOpen, onMenu, t }:
   </div>
 }
 
-function TeamAttachmentMenu({ attachment, point, loadApplications, onOpen, onOpenWith, onReveal, onClose, t }: {
+function TeamAttachmentMenu({ attachment, point, loadApplications, onPreview, onSave, onOpen, onOpenWith, onReveal, onClose, t }: {
   readonly attachment: AgentTeamMessageAttachment
   readonly point: { readonly x: number; readonly y: number }
   readonly loadApplications?: TeamConversationProps['loadAttachmentApplications']
-  readonly onOpen: (attachment: AgentTeamMessageAttachment) => void
-  readonly onOpenWith: (attachment: AgentTeamMessageAttachment, application: string) => void
-  readonly onReveal: (attachment: AgentTeamMessageAttachment) => void
+  readonly onPreview?: ((attachment: AgentTeamMessageAttachment) => void) | undefined
+  readonly onSave?: ((attachment: AgentTeamMessageAttachment) => void) | undefined
+  readonly onOpen?: ((attachment: AgentTeamMessageAttachment) => void) | undefined
+  readonly onOpenWith?: ((attachment: AgentTeamMessageAttachment, application: string) => void) | undefined
+  readonly onReveal?: ((attachment: AgentTeamMessageAttachment) => void) | undefined
   readonly onClose: () => void
   readonly t?: TeamConversationProps['t'] | undefined
 }) {
   const [applications, setApplications] = useState<readonly AgentTeamAttachmentApplication[]>()
   useEffect(() => {
-    if (loadApplications === undefined) {
+    if (loadApplications === undefined || onOpenWith === undefined) {
       setApplications([])
       return
     }
@@ -692,16 +703,28 @@ function TeamAttachmentMenu({ attachment, point, loadApplications, onOpen, onOpe
       if (mounted) setApplications([])
     })
     return () => { mounted = false }
-  }, [attachment.attachmentId, loadApplications])
-  const items: MenuEntry[] = [{ id: 'open', label: t?.('openFile') ?? 'Open' }]
-  if (applications !== undefined && applications.length > 0) {
-    items.push({
-      id: 'open-with',
-      label: t?.('openFileWith') ?? 'Open with',
-      submenu: applications.map(application => ({ id: `application:${application.id}`, label: application.name })),
-    })
+  }, [attachment.attachmentId, loadApplications, onOpenWith])
+  const items: MenuEntry[] = []
+  if (onPreview !== undefined) {
+    items.push({ id: 'preview', label: t?.('previewInPanel') ?? 'Open in right panel' })
   }
-  items.push({ type: 'separator', id: 'separator' }, { id: 'reveal', label: t?.('revealFile') ?? 'Show in folder' })
+  if (onSave !== undefined) {
+    items.push({ id: 'save', label: t?.('saveFileLocally') ?? 'Save locally' })
+  }
+  if (onOpen !== undefined) {
+    if (items.length > 0) items.push({ type: 'separator', id: 'preview-separator' })
+    items.push({ id: 'open', label: t?.('openFile') ?? 'Open' })
+    if (applications !== undefined && applications.length > 0 && onOpenWith !== undefined) {
+      items.push({
+        id: 'open-with',
+        label: t?.('openFileWith') ?? 'Open with',
+        submenu: applications.map(application => ({ id: `application:${application.id}`, label: application.name })),
+      })
+    }
+    if (onReveal !== undefined) {
+      items.push({ type: 'separator', id: 'separator' }, { id: 'reveal', label: t?.('revealFile') ?? 'Show in folder' })
+    }
+  }
   return <Menu
     open
     contextual
@@ -712,9 +735,11 @@ function TeamAttachmentMenu({ attachment, point, loadApplications, onOpen, onOpe
     onClose={onClose}
     onSelect={id => {
       onClose()
-      if (id === 'open') onOpen(attachment)
-      else if (id === 'reveal') onReveal(attachment)
-      else if (id.startsWith('application:')) onOpenWith(attachment, id.slice('application:'.length))
+      if (id === 'preview') onPreview?.(attachment)
+      else if (id === 'save') onSave?.(attachment)
+      else if (id === 'open') onOpen?.(attachment)
+      else if (id === 'reveal') onReveal?.(attachment)
+      else if (id.startsWith('application:')) onOpenWith?.(attachment, id.slice('application:'.length))
     }}
   />
 }
