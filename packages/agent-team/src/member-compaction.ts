@@ -46,9 +46,14 @@ export function memberCompactionThreshold(tokens: number, contextWindow: number 
  * An undefined reservation is exactly what the upstream engine treats as
  * uncapped, so the correct clamp for such a route is no clamp at all.
  */
-export function memberOutputTokens(inputTokens: number, contextWindow: number, requestedTokens: number | undefined): number {
+export function memberOutputTokens(inputTokens: number, contextWindow: number, requestedTokens: number | undefined, pauseCause?: string): number {
   const available = Math.floor(contextWindow - inputTokens - MEMBER_OUTPUT_RESERVE)
-  if (available < 1) throw new Error('agent-team: context leaves no safe output space after compaction')
+  if (available < 1) {
+    // When a paused summary route let the input grow unchecked, name the failure that
+    // paused it: "after compaction" alone reads as if a checkpoint ran, which it did not.
+    const suffix = pauseCause === undefined ? '' : ` (summarization was paused after: ${pauseCause})`
+    throw new Error(`agent-team: context leaves no safe output space after compaction${suffix}`)
+  }
   return Math.min(requestedTokens ?? available, available)
 }
 
@@ -313,7 +318,7 @@ export function installMemberCompaction(
     // No declared cap anywhere: leave the request uncapped rather than inventing
     // one — see the memberOutputTokens contract for the switch-validation deadlock.
     if (requested === undefined) return request
-    const outputTokens = memberOutputTokens(inputTokens, window, requested)
+    const outputTokens = memberOutputTokens(inputTokens, window, requested, memberEngineFor(engineFor)?.lastSummaryError(agent))
     if (outputTokens < requested) {
       preparedClamp = { provider: request.provider, model: request.model, applied: outputTokens, requested: request.maxTokens }
       return { ...request, maxTokens: outputTokens }

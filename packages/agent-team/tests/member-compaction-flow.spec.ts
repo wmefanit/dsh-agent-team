@@ -6,7 +6,7 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import type { BasicCompactionConfig } from '@deepseek-ai/dsh-compaction-basic'
 import { estimateToolsTokens } from '@deepseek-ai/dsh-token-meter/estimate'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import MemberCompactionEngine from '../src/member-compaction-engine.ts'
 import { DEFAULT_MEMBER_COMPACTION, installMemberCompaction, memberOutputTokens, MEMBER_SUMMARY_INSTRUCTION_TOKENS, MEMBER_SUMMARY_TOKENS, type MemberCompactionConfig } from '../src/member-compaction.ts'
 
@@ -421,6 +421,64 @@ describe('Member summary target and bounded fallback', () => {
     expect(adapter.summaries).toHaveLength(2)
     await send(agent, 260_000)
     expect(adapter.summaries).toHaveLength(3)
+  })
+
+  it('self-heals the pause after the backoff elapses, without a manual compaction', async () => {
+    vi.useFakeTimers({ now: 1_000_000, toFake: ['Date'] })
+    try {
+      const { agent, adapter, engine } = await fixture()
+      await history(agent)
+      adapter.silentRoutes.add('large')
+      await send(agent, 40_000)
+      expect(adapter.summaries).toHaveLength(1)
+      expect(engine.degraded(agent, { provider: 'budget-test', model: 'large' })).toBe(true)
+      // Still inside the first backoff window: the route stays paused.
+      vi.setSystemTime(1_000_000 + 30_000)
+      expect(engine.degraded(agent, { provider: 'budget-test', model: 'large' })).toBe(true)
+      // Past the 60s base delay the pause lifts on its own and the next step retries
+      // the summary it had skipped — no manual /compact needed.
+      vi.setSystemTime(1_000_000 + 61_000)
+      expect(engine.degraded(agent, { provider: 'budget-test', model: 'large' })).toBe(false)
+      adapter.silentRoutes.delete('large')
+      const before = adapter.summaries.length
+      await send(agent, 40_000)
+      expect(adapter.summaries.length).toBeGreaterThan(before)
+      expect(engine.degraded(agent, { provider: 'budget-test', model: 'large' })).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('lengthens the backoff after a consecutive failure on the same route', async () => {
+    vi.useFakeTimers({ now: 2_000_000, toFake: ['Date'] })
+    try {
+      const { agent, adapter, engine } = await fixture()
+      await history(agent)
+      adapter.silentRoutes.add('large')
+      await send(agent, 40_000)
+      expect(engine.degraded(agent, { provider: 'budget-test', model: 'large' })).toBe(true)
+      // First window elapses; the retry fails again, so the second window doubles to 120s.
+      vi.setSystemTime(2_000_000 + 61_000)
+      expect(engine.degraded(agent, { provider: 'budget-test', model: 'large' })).toBe(false)
+      await send(agent, 260_000)
+      expect(engine.degraded(agent, { provider: 'budget-test', model: 'large' })).toBe(true)
+      vi.setSystemTime(2_000_000 + 61_000 + 61_000)
+      expect(engine.degraded(agent, { provider: 'budget-test', model: 'large' })).toBe(true)
+      vi.setSystemTime(2_000_000 + 61_000 + 121_000)
+      expect(engine.degraded(agent, { provider: 'budget-test', model: 'large' })).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('records the real summary failure so the space error can name it', async () => {
+    const { agent, adapter, engine } = await fixture()
+    await history(agent)
+    adapter.silentRoutes.add('large')
+    await send(agent, 40_000)
+    // The silent route ends the summary at the token cap; the engine records that
+    // real failure message so a later space error can name it instead of a guess.
+    expect(engine.lastSummaryError(agent)).toContain('summarization truncated at the token cap')
   })
 
   it('does not open the circuit when the turn is cancelled mid-summary', async () => {

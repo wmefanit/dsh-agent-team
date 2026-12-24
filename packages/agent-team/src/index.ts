@@ -394,6 +394,17 @@ function errorCode(error: unknown): unknown {
 }
 
 /**
+ * Whether a runtime failure message is one a clean compaction checkpoint disproves:
+ * the paused-summary space error, the pause itself, or a budget the input outgrew.
+ * A tool crash or an unrelated provider refusal is not, and stays for a real turn to clear.
+ */
+function isCompactionSpaceFailure(message: string): boolean {
+  return message.includes('no safe output space')
+    || message.includes('summarization is paused')
+    || message.includes('still exceeds the Member budget after compaction')
+}
+
+/**
  * A preset mount/validation failure during activation, carrying its own class
  * so the activation diagnostic can route preset-composition failures (the
  * install/runtime split failure mode) without matching message text.
@@ -4416,8 +4427,17 @@ export default class AgentTeam extends TypertRemoteService {
         return { member: current, workerEnabled: this.workerEnabled(), grants: this.extraToolGrants() }
       })
       agentCtx.on('session/event', (session, event) => {
-        if (session !== agent.session || event.type !== 'request/header') return
-        this.adoptMemberRouteFromRequest(member.memberId, agent, session.id, event)
+        if (session !== agent.session) return
+        if (event.type === 'request/header') {
+          this.adoptMemberRouteFromRequest(member.memberId, agent, session.id, event)
+          return
+        }
+        // A checkpoint that closed cleanly proves the context fits again: retire the
+        // compaction/space error rows so a manual /compact clears the card without
+        // forcing another turn. A failed close (error set) leaves the rows in place.
+        if (event.type === 'compaction/end' && event.data.error === undefined) {
+          this.clearCompactionRecovery(member.memberId)
+        }
       })
       installMemberCompaction(
         agentCtx, agent, () => this.memberCompactionConfig(),
@@ -7419,6 +7439,22 @@ export default class AgentTeam extends TypertRemoteService {
     const member = this.requireLedger().getMember(memberId)
     if (member !== undefined) this.emitMemberPresenceChanged(member)
     return true
+  }
+
+  /**
+   * A clean compaction checkpoint disproves both the unreachable-compaction row and a
+   * runtime row that was only the paused-summary space error. Other runtime failures
+   * (a tool crash, a provider refusal unrelated to space) are left for a real turn to clear.
+   */
+  private clearCompactionRecovery(memberId: AgentTeamMemberId): void {
+    const compactionCleared = this.clearMemberFailure(memberId, 'compaction')
+    const runtime = this.memberFailures.get(memberId)?.runtime
+    const runtimeCleared = runtime !== undefined && isCompactionSpaceFailure(runtime)
+      ? this.clearMemberFailure(memberId, 'runtime') : false
+    if (!compactionCleared && !runtimeCleared) return
+    this.ctx.logger.info(`agent-team: ${this.memberScope(memberId)} closed a clean compaction checkpoint; the compaction/space error row is retired`)
+    const member = this.requireLedger().getMember(memberId)
+    if (member !== undefined) this.emitMemberPresenceChanged(member)
   }
 
   private setPreTurnCancellation(memberId: AgentTeamMemberId, sessionId: SessionId): void {

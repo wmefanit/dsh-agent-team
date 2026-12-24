@@ -31,4 +31,11 @@ describe('Member request budgets', () => {
     expect(memberOutputTokens(267_903, 272_000, undefined)).toBe(1)
     expect(() => memberOutputTokens(267_904, 272_000, undefined)).toThrow('no safe output space')
   })
+
+  it('names the pause cause in the space error so it does not read as if a checkpoint ran', () => {
+    expect(() => memberOutputTokens(267_904, 272_000, undefined, 'summarization produced no text summary content'))
+      .toThrow('no safe output space after compaction (summarization was paused after: summarization produced no text summary content)')
+    // Without a recorded cause the original wording is unchanged.
+    expect(() => memberOutputTokens(267_904, 272_000, undefined)).toThrow('no safe output space after compaction')
+  })
 })

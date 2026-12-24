@@ -793,6 +793,52 @@ describe('Agent Team Member lifecycle', () => {
     expect(status()?.diagnostic).toBeUndefined()
   })
 
+  it('clears the compaction/space error rows when a clean compaction checkpoint closes, without another turn', async () => {
+    // A manual /compact closes a clean compaction/end on the Session log. The Host
+    // watches that event and retires the space error rows, so the card clears
+    // without forcing the Member to run another turn first.
+    const { ctx, workspaceId } = await realHarness(new EmptyAdapter(), 'jsonl', undefined, true)
+    const project = await ctx.agentTeam.createProject({ requestId: requestId('compact-clear-project'), workspaceId, name: 'engineering', description: '' })
+    const added = await ctx.agentTeam.addMember({ requestId: requestId('compact-clear-add'), workspaceId, handle: 'builder', description: 'Builds the implementation', presetId: 'team-member', projectRefs: [project.project.projectRef], model: { provider: 'mock', model: 'mock' }})
+    const memberId = added.status.member.memberId
+    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const status = () => ctx.agentTeam.members().find(item => item.member.memberId === memberId)
+
+    // The space error the paused route produces, reported as a runtime failure.
+    ctx.emit('agent/error', { agent, turn: 1, step: 1, error: new Error('agent-team: context leaves no safe output space after compaction') })
+    expect(status()?.presence).toBe('error')
+    expect(status()?.diagnostic?.detail).toContain('no safe output space')
+
+    const presenceBaseline = await changeBaseline(ctx.agentTeam, { kind: 'presence', workspaceId })
+    const clearedWake = nextChange(ctx.agentTeam, { kind: 'presence', workspaceId }, AbortSignal.timeout(4_000))
+    // A clean close: no error field. turn null marks a manual compaction.
+    agent.session.append('compaction/end', { compactionId: 'compact-clear-1', turn: null } as never, { surfaceOp: 'append' })
+    expect((await clearedWake).version).toBeGreaterThan(presenceBaseline.version)
+    expect(status()?.presence).toBe('available')
+    expect(status()?.diagnostic).toBeUndefined()
+  })
+
+  it('keeps the error row when a compaction close failed, and never clears an unrelated runtime failure', async () => {
+    const { ctx, workspaceId } = await realHarness(new EmptyAdapter(), 'jsonl', undefined, true)
+    const project = await ctx.agentTeam.createProject({ requestId: requestId('compact-keep-project'), workspaceId, name: 'engineering', description: '' })
+    const added = await ctx.agentTeam.addMember({ requestId: requestId('compact-keep-add'), workspaceId, handle: 'builder', description: 'Builds the implementation', presetId: 'team-member', projectRefs: [project.project.projectRef], model: { provider: 'mock', model: 'mock' }})
+    const memberId = added.status.member.memberId
+    const agent = ctx.agents.get(added.status.member.sessionId)!
+    const status = () => ctx.agentTeam.members().find(item => item.member.memberId === memberId)
+
+    // A failed close carries an error: the space row stays.
+    ctx.emit('agent/error', { agent, turn: 1, step: 1, error: new Error('agent-team: context leaves no safe output space after compaction') })
+    agent.session.append('compaction/end', { compactionId: 'compact-keep-1', turn: null, error: 'summarization produced no text summary content' } as never, { surfaceOp: 'append' })
+    expect(status()?.presence).toBe('error')
+
+    // An unrelated runtime failure (a provider auth refusal) is not a space error:
+    // a clean checkpoint must not retire it — only a real turn clears that row.
+    ctx.emit('agent/error', { agent, turn: 2, step: 1, error: new Error('gateway answered 401') })
+    agent.session.append('compaction/end', { compactionId: 'compact-keep-2', turn: null } as never, { surfaceOp: 'append' })
+    expect(status()?.presence).toBe('error')
+    expect(status()?.diagnostic?.detail).toContain('401')
+  })
+
   it('reports an unexpected Team wake cancellation before turn start without blaming ordinary notice replacement', async () => {
     const adapter = new EmptyAdapter()
     const { ctx, workspaceId } = await realHarness(adapter)

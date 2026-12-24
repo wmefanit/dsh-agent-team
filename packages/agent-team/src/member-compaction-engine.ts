@@ -30,12 +30,30 @@ type SummaryDecision =
 const sameRoute = (left: MemberSummaryRoute, right: MemberSummaryRoute): boolean =>
   left.provider === right.provider && left.model === right.model
 
+/** First automatic retry delay after a summary failure; doubles per consecutive failure on the same route. */
+const MEMBER_PAUSE_BASE_MS = 60_000
+/** Upper bound on the automatic retry delay, so a paused route always gets another attempt within this window. */
+const MEMBER_PAUSE_MAX_MS = 15 * 60_000
+
+/** A route whose automatic summaries are paused until `pausedUntil`, with the consecutive-failure count driving backoff. */
+interface DegradedRoute {
+  readonly route: MemberSummaryRoute
+  readonly pausedUntil: number
+  readonly attempts: number
+}
+
 export default class MemberCompactionEngine extends BasicCompactionEngine {
   private stepRoute: MemberStepRoute | undefined
   private alternativeSpent = false
   private readonly manualAgents = new WeakSet<Agent>()
   private readonly summaryFailures = new WeakSet<Agent>()
-  private readonly degradedRoutes = new WeakMap<Agent, MemberSummaryRoute>()
+  private readonly degradedRoutes = new WeakMap<Agent, DegradedRoute>()
+  private readonly lastErrors = new WeakMap<Agent, string>()
+
+  /** The most recent automatic summary failure's message, for a diagnostic that must name the real cause. */
+  lastSummaryError(agent: Agent): string | undefined {
+    return this.lastErrors.get(agent)
+  }
 
   override compactIfNeeded(agent: Agent, trigger: CompactionTrigger, signal: AbortSignal): Promise<CompactionResult | null> {
     if (trigger === 'pressure' && this.ctx.get('agentTeam')?.config.memberCompaction.get().enabled === true) {
@@ -51,13 +69,18 @@ export default class MemberCompactionEngine extends BasicCompactionEngine {
     this.alternativeSpent = false
     // A pause names the route that failed; another route makes it stale, so the Agent's return can try again.
     const failed = this.degradedRoutes.get(agent)
-    if (failed !== undefined && !sameRoute(failed, route)) this.degradedRoutes.delete(agent)
+    if (failed !== undefined && !sameRoute(failed.route, route)) this.degradedRoutes.delete(agent)
   }
 
-  /** Whether a bounded failure opened the circuit for this route. */
+  /** Whether a bounded failure still pauses this route, after any backoff has elapsed. */
   degraded(agent: Agent, route: MemberSummaryRoute): boolean {
     const recorded = this.degradedRoutes.get(agent)
-    return recorded !== undefined && sameRoute(recorded, route)
+    if (recorded === undefined || !sameRoute(recorded.route, route)) return false
+    // A pause is a backoff, not a life sentence: once it elapses the route may try
+    // again on its own, so a transient outage self-heals without a manual /compact.
+    // The entry stays so a repeated failure keeps counting toward a longer backoff;
+    // a successful summary or a route change is what removes it.
+    return Date.now() < recorded.pausedUntil
   }
 
   /** Whether the last automatic attempt failed for a reason other than cancellation. */
@@ -92,22 +115,28 @@ export default class MemberCompactionEngine extends BasicCompactionEngine {
       throw new Error(`agent-team: summarization is paused for ${route.provider}/${route.model} after a bounded failure`)
     }
     try {
-      return await this.attemptSummary(input, agent, decision, signal)
+      const summary = await this.attemptSummary(input, agent, decision, signal)
+      // A summary that wrote proves the route recovered: retire any backoff entry so
+      // the consecutive-failure count starts over rather than resuming an old pause.
+      this.degradedRoutes.delete(agent)
+      return summary
     } catch (error) {
       // Cancellation opens nothing.
       if (signal?.aborted === true) throw error
       if (decision.kind !== 'route' || this.alternativeSpent) {
-        this.recordFailure(agent, route)
+        this.recordFailure(agent, route, error)
         throw error
       }
       // One further route, once per step: no rotation, no second alternative.
       this.alternativeSpent = true
       if (route !== undefined) this.degradedRoutes.delete(agent)
       try {
-        return await super.summarize(input, agent, signal)
+        const alternative = await super.summarize(input, agent, signal)
+        this.degradedRoutes.delete(agent)
+        return alternative
       } catch (alternativeError) {
         if (signal?.aborted) throw alternativeError
-        this.recordFailure(agent, route)
+        this.recordFailure(agent, route, alternativeError)
         throw alternativeError
       }
     }
@@ -136,10 +165,20 @@ export default class MemberCompactionEngine extends BasicCompactionEngine {
     return super.summarize.call(engine, input, agent, signal)
   }
 
-  private recordFailure(agent: Agent, route: MemberSummaryRoute | undefined): void {
+  private recordFailure(agent: Agent, route: MemberSummaryRoute | undefined, error?: unknown): void {
     if (route === undefined) return
     this.summaryFailures.add(agent)
-    this.degradedRoutes.set(agent, { provider: route.provider, model: route.model })
+    if (error !== undefined) this.lastErrors.set(agent, error instanceof Error ? error.message : String(error))
+    const previous = this.degradedRoutes.get(agent)
+    // Exponential backoff per route: a repeated failure waits longer, capped so the
+    // route is never paused beyond MEMBER_PAUSE_MAX_MS without another attempt.
+    const attempts = previous !== undefined && sameRoute(previous.route, route) ? previous.attempts + 1 : 1
+    const delay = Math.min(MEMBER_PAUSE_BASE_MS * 2 ** (attempts - 1), MEMBER_PAUSE_MAX_MS)
+    this.degradedRoutes.set(agent, {
+      route: { provider: route.provider, model: route.model },
+      pausedUntil: Date.now() + delay,
+      attempts,
+    })
   }
 
   private async summaryDecision(agent: Agent, input: SummaryInput, signal?: AbortSignal): Promise<SummaryDecision> {
