@@ -74,6 +74,7 @@ import {
 } from './team-config.ts'
 import { TeamHumanIdentity, TeamHumanProfileWriter } from './human-identity.ts'
 import { ExtraToolGrantsController } from './extra-tool-grants.ts'
+import { DelegatedStaffingController } from './delegated-staffing.ts'
 import { TeamEnvironmentCheck } from './environment-check.ts'
 import { bytesToBase64 } from './attachment-preview.ts'
 import { TEAM_PANEL_ID, TeamNavigation } from './navigation.ts'
@@ -446,6 +447,7 @@ function registerModeShadow<T extends object>(
   component: T,
   // The reserved 'conversation' key is where the shipped Conversation registers, so the Team seat shadows that panel rather than adding one.
   entryKey?: string,
+  delegatedStaffing?: DelegatedStaffingController,
 ): void {
   const sharedRemotes = teamSharedRemotes(ctx, navigation, queries, reads, drafts, humanIdentity)
   ctx.slots.inject(name, () => {
@@ -461,7 +463,7 @@ function registerModeShadow<T extends object>(
           ...(entryKey === undefined ? {} : { key: entryKey }),
           priority: -100,
           locale: NS,
-          inject: () => teamSeatInject(ctx, navigation, reads, sharedRemotes, name),
+          inject: () => ({ ...teamSeatInject(ctx, navigation, reads, sharedRemotes, name), ...(delegatedStaffing === undefined ? {} : { delegatedStaffing }) }),
         } as never, component as never)
       } else if (!active && dispose !== undefined) {
         dispose()
@@ -521,6 +523,13 @@ function prepareTeamSettings(ctx: ClientContext) {
   // The extra-tool editor writes the settings namespace directly. The shared
   // ConfigForm loses the conflict/rejection distinction and also reloads before
   // the Human can review a stale draft.
+  const delegatedStaffing = new DelegatedStaffingController({
+    namespace: HUMAN_PROFILE_SETTINGS_NAMESPACE,
+    settings: {
+      describe: () => ctx.remote.settings.describe(),
+      mutate: (namespace, ops, expectedRevision) => ctx.remote.settings.mutate(namespace, [...ops], expectedRevision),
+    },
+  })
   const extraToolGrants = new ExtraToolGrantsController({
     namespace: HUMAN_PROFILE_SETTINGS_NAMESPACE,
     settings: {
@@ -533,6 +542,7 @@ function prepareTeamSettings(ctx: ClientContext) {
   })
   return {
     humanIdentity,
+    delegatedStaffing,
     dispose: () => {
       humanIdentity.dispose()
       environment.dispose()
@@ -547,6 +557,7 @@ function prepareTeamSettings(ctx: ClientContext) {
       workerConfig,
       wakeRecycleConfig,
       extraToolGrants,
+      delegatedStaffing,
       saveName: async (name: string) => humanProfileWriter.setName(name, await currentSettingsFence()),
       uploadAvatar: async (file: File) => {
         const expectedFence = await currentSettingsFence()
@@ -717,7 +728,7 @@ function applyUi(ctx: ClientContext): void {
   const queries = registerSharedReads(ctx)
   const reads = new TeamReadStream()
   registerTeamPanel(ctx, navigation, queries, reads, drafts, settings.humanIdentity)
-  registerModeShadow(ctx, navigation, queries, reads, drafts, settings.humanIdentity, 'sidebar.workspaces', TeamWorkspaceBrowser as never)
+  registerModeShadow(ctx, navigation, queries, reads, drafts, settings.humanIdentity, 'sidebar.workspaces', TeamWorkspaceBrowser as never, undefined, settings.delegatedStaffing)
   registerModeShadow(ctx, navigation, queries, reads, drafts, settings.humanIdentity, 'main', TeamConversation as never, 'conversation')
   registerManagerSessionControls(ctx, navigation)
   registerPanelOwnership(ctx, navigation)

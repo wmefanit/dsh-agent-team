@@ -42,6 +42,7 @@ interface TeamAgentsPanelProps {  readonly workspaceId: WorkspaceId
   readonly inspectWorker: TeamSidebarProps['inspectWorker']
   readonly memberSessionId?: AgentTeamClientMemberStatus['member']['sessionId']
   readonly openMemberSession: TeamSidebarProps['openMemberSession']
+  readonly delegatedStaffing?: TeamSidebarProps['delegatedStaffing']
   readonly onCreatingChange: (request: AgentTeamAddMemberRequest, creating: boolean) => void
   readonly t: TeamSidebarProps['t']
 }
@@ -96,7 +97,7 @@ function useMemberSessionFollow(
   }, [])
 }
 
-export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, addMember, updateMember, recoverMember, recycleMember, archiveMember, joinWorkspace, leaveWorkspace, loadModels, loadMemberReminders, cancelMemberReminder, loadWorkerRuns, stopWorker, inspectWorker, memberSessionId, openMemberSession, onCreatingChange, t }: TeamAgentsPanelProps) {
+export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, addMember, updateMember, recoverMember, recycleMember, archiveMember, joinWorkspace, leaveWorkspace, loadModels, loadMemberReminders, cancelMemberReminder, loadWorkerRuns, stopWorker, inspectWorker, memberSessionId, openMemberSession, delegatedStaffing, onCreatingChange, t }: TeamAgentsPanelProps) {
   const [members, setMembers] = useState<readonly AgentTeamClientMemberStatus[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string>()
@@ -306,7 +307,7 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
         <div className={css.agentList}>
           {orderedMembers.map(status => (
             <SortableRow key={status.member.memberId} drag={drag} orderKey={status.member.memberId}>
-              <AgentRow workspaceId={workspaceId} leaveWorkspace={leaveWorkspace} status={status} {...(memberSessionId === undefined ? {} : { current: status.member.sessionId === memberSessionId })} updateMember={updateMember} recoverMember={recoverMember} recycleMember={recycleMember} archiveMember={archiveMember} loadModels={loadModels} loadMemberReminders={loadMemberReminders} cancelMemberReminder={cancelMemberReminder} loadWorkerRuns={loadWorkerRuns} stopWorker={stopWorker} inspectWorker={inspectWorker} openMemberSession={openMemberSession} onUpdated={refresh} onEditCommitted={refreshAfterCommit} t={t} />
+              <AgentRow workspaceId={workspaceId} leaveWorkspace={leaveWorkspace} status={status} {...(memberSessionId === undefined ? {} : { current: status.member.sessionId === memberSessionId })} updateMember={updateMember} recoverMember={recoverMember} recycleMember={recycleMember} archiveMember={archiveMember} loadModels={loadModels} loadMemberReminders={loadMemberReminders} cancelMemberReminder={cancelMemberReminder} loadWorkerRuns={loadWorkerRuns} stopWorker={stopWorker} inspectWorker={inspectWorker} openMemberSession={openMemberSession} delegatedStaffing={delegatedStaffing} onUpdated={refresh} onEditCommitted={refreshAfterCommit} t={t} />
             </SortableRow>
           ))}
         </div>
@@ -324,7 +325,7 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
   )
 }
 
-function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, recoverMember, recycleMember, archiveMember, loadModels, loadMemberReminders, cancelMemberReminder, loadWorkerRuns, stopWorker, inspectWorker, openMemberSession, onUpdated, onEditCommitted, t }: {
+function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, recoverMember, recycleMember, archiveMember, loadModels, loadMemberReminders, cancelMemberReminder, loadWorkerRuns, stopWorker, inspectWorker, openMemberSession, delegatedStaffing, onUpdated, onEditCommitted, t }: {
   readonly workspaceId: WorkspaceId
   readonly leaveWorkspace: TeamSidebarProps['leaveWorkspace']
   readonly status: AgentTeamClientMemberStatus
@@ -341,6 +342,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
   readonly stopWorker: TeamSidebarProps['stopWorker']
   readonly inspectWorker: TeamSidebarProps['inspectWorker']
   readonly openMemberSession: TeamSidebarProps['openMemberSession']
+  readonly delegatedStaffing?: TeamSidebarProps['delegatedStaffing']
   readonly onUpdated: () => Promise<void> | void
   readonly onEditCommitted: () => Promise<void> | void
   readonly t: TeamSidebarProps['t']
@@ -452,6 +454,8 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
       {editing && (
         <AgentEditorDialog
           status={status}
+          workspaceId={workspaceId}
+          delegatedStaffing={delegatedStaffing}
           updateMember={updateMember}
           recycleMember={recycleMember}
           loadModels={loadModels}

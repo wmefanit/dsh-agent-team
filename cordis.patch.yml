@@ -246,6 +246,7 @@
                 - team_reminder
                 - team_worker
                 - team_switch_workspace
+                - team_staffing
 
             # The host owns the Web service and both providers; the Team preset exposes only
             # the model-facing tools. Fetch resolves the host's anonymous HTTP provider, so

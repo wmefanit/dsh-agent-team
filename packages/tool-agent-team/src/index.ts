@@ -3,6 +3,7 @@ import { teamSubscription } from './subscription.ts'
 import { teamAttention, teamDm, teamInbox, teamMessage, teamReminder, teamSwitchWorkspace, teamTask, teamThread, teamView } from './member-tools.ts'
 import { memberCreate, memberState, memberUpdate, memberWorkspace, projectCreate, projectOwner, projectUpdate, teamModels, teamOverview } from './manager-tools.ts'
 import { teamWorker } from './worker-tool.ts'
+import { teamStaffing } from './staffing-tool.ts'
 
 export const name = 'contexera-agent-team-tools'
 
@@ -16,7 +17,7 @@ export interface Config {
 export function apply(ctx: Context, config: Config = {}): void {
   const tools = [
     teamInbox, teamReminder, teamThread, teamAttention, teamMessage, teamDm,
-    teamTask, teamView, teamOverview, teamModels, teamSubscription, teamWorker, teamSwitchWorkspace,
+    teamTask, teamView, teamOverview, teamModels, teamSubscription, teamWorker, teamSwitchWorkspace, teamStaffing,
     memberCreate, projectCreate, projectOwner, projectUpdate, memberUpdate, memberState, memberWorkspace,
   ]
   if (config.only === undefined) {
