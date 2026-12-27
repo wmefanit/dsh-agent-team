@@ -58,6 +58,7 @@ import { surfaceVisibilityProbe, teamMessageSurface, visibleTeamSurface, isFactO
 export { teamMessageSurface, visibleTeamSurface, missingMessageRange } from './surface-visibility.ts'
 export { activityFact, activityText, type ActivityFact } from './activity-facts.ts'
 import { carriedInputOf, createTeamContextProjectionDefinition, foldTeamContextProjection, isAcceptanceNotice, TEAM_INBOX_NOTICE_SUMMARY, TEAM_RECOVERY_NOTICE_SUMMARY, type TeamContextProjectionState } from './context-projection.ts'
+import { isMissingReportNotice, missingReportReminderText, missingReportToolDenial, TEAM_MISSING_REPORT_NOTICE_SUMMARY, type MissingReportObligation, type MissingReportScope } from './missing-report-nudge.ts'
 import { AGENT_TEAM_HUMAN_MEMBER_ID, AgentTeamLedger, agentTeamHostActor, agentTeamHumanActor, type AgentTeamLedgerResult, type AgentTeamThreadReadOutcome } from './ledger.ts'
 import { deepCopyCapabilities, MemberRuntime, type TurnBoundary } from './member-runtime.ts'
 import { initializeMemberPrivateMemory, localMemberMemoryDirectory, memberMemoryDirectoryPath } from './private-assets.ts'
@@ -628,7 +629,11 @@ export default class AgentTeam extends TypertRemoteService {
     ctx: this.ctx,
     liveMemberContext: memberId => this.liveContextFor(memberId),
     runningAgents: this.runningAgents,
+    missingReportGuard: (memberId, toolName, args) => this.missingReportToolCallDenial(memberId, toolName, args),
   })
+  // Process-local only: a restart deliberately forgets old obligations.
+  private readonly missingReportObligations = new Map<AgentTeamMemberId, Map<string, MissingReportObligation>>()
+  private readonly missingReportActiveTurns = new Set<AgentTeamMemberId>()
   private readonly sessionReader = new StoredSessionReader(this.ctx)
   private readonly memberFailures = new Map<AgentTeamMemberId, {
     activation?: AgentTeamMemberDiagnostic
@@ -1265,9 +1270,11 @@ export default class AgentTeam extends TypertRemoteService {
     // Idle must wake presence watchers too, or cached Client rows keep showing working.
     if (status === 'idle' && member !== undefined) {
       this.acceptanceBoundaries.delete(agent)
+      this.missingReportActiveTurns.delete(member.memberId)
       if (this.memberFailures.get(member.memberId)?.runtime === undefined) {
         this.recovery.onCleanTurnEnd(member.memberId)
       }
+      this.maybeNudgeMissingReport(member, agent)
       this.emitMemberPresenceChanged(member)
     }
   }
@@ -1284,6 +1291,11 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   private onAgentDisposed({ agent }: Parameters<Events['agent/disposed']>[0]): void {
+    const disposed = this.memberForAgent(agent)
+    if (disposed !== undefined) {
+      this.missingReportActiveTurns.delete(disposed.memberId)
+      this.missingReportObligations.delete(disposed.memberId)
+    }
     if (!this.accepting) return
     // The Agent's write handle is closed before this event, but its Session
     // registry detach runs just after it. Let that synchronous teardown end
@@ -4447,10 +4459,11 @@ export default class AgentTeam extends TypertRemoteService {
           clear: () => this.clearUnreachableCompaction(member.memberId),
         },
       )
-      agentCtx.on('agent/pre-step', async ({ agent }, next) => {
+      agentCtx.on('agent/pre-step', async ({ agent, messages }, next) => {
         // The original inbox insertion is the durable replay source even if
         // this driver already claimed it; requeueing can reorder later input.
         if (this.retiringAgents.has(agent)) return { kind: 'reject' as const }
+        if (messages.some(isMissingReportNotice)) this.missingReportActiveTurns.add(member.memberId)
         // The Harness resolves tools and assembles the prompt before this
         // waterfall. Refresh here so a failed baseline is still rejected
         // before the model request; a late registration reaches the next
@@ -7209,6 +7222,94 @@ export default class AgentTeam extends TypertRemoteService {
       + `${memberReminders.length === 0 ? '' : `, ${memberReminders.length} due Member reminder(s)`}, newest unread fact sequence ${newest}`
   }
 
+  private missingReportScopeKey(scope: MissingReportScope): string {
+    return scope.kind === 'thread' ? `thread:${scope.threadRef}` : `main:${scope.projectRef}`
+  }
+
+  private recordMissingReportObligation(memberId: AgentTeamMemberId, workspaceId: WorkspaceId,
+    scope: MissingReportScope, sourceSequence: number): void {
+    let byScope = this.missingReportObligations.get(memberId)
+    if (byScope === undefined) {
+      byScope = new Map()
+      this.missingReportObligations.set(memberId, byScope)
+    }
+    const key = this.missingReportScopeKey(scope)
+    const existing = byScope.get(key)
+    if (existing !== undefined && sourceSequence <= existing.sourceSequence) return
+    byScope.set(key, { workspaceId, scope, sourceSequence, nudged: false })
+  }
+
+  /** Record only direct mentions and task assignments; ordinary chatter creates no obligation. */
+  private recordMissingReportObligations(member: AgentTeamAgentMember,
+    material: ReturnType<AgentTeamLedger['notificationSnapshot']>): void {
+    for (const { item, facts } of material.threads) {
+      const scope: MissingReportScope = { kind: 'thread', threadRef: item.thread.threadRef }
+      for (const fact of facts) {
+        if (!fact.direct) continue
+        if (fact.fact.kind === 'message') {
+          const message = fact.fact.message
+          if (message.sender === member.memberId || !fact.fact.mentions.includes(member.memberId)) continue
+          this.recordMissingReportObligation(member.memberId, item.workspaceId, scope, message.sequence)
+        } else if (fact.fact.kind === 'activity') {
+          const activity = fact.fact.activity
+          if (activity.kind === 'transfer' && activity.to === member.memberId) {
+            this.recordMissingReportObligation(member.memberId, item.workspaceId, scope, activity.sequence)
+          } else if (activity.kind === 'promote' && item.task?.accountable === member.memberId) {
+            this.recordMissingReportObligation(member.memberId, item.workspaceId, scope, activity.sequence)
+          }
+        }
+      }
+    }
+    for (const { project, entries } of material.main) {
+      const scope: MissingReportScope = { kind: 'main', projectRef: project.projectRef }
+      for (const entry of entries) {
+        if (!entry.direct || entry.kind !== 'message') continue
+        if (entry.message.sender === member.memberId || !entry.mentions.includes(member.memberId)) continue
+        this.recordMissingReportObligation(member.memberId, project.workspaceId, scope, entry.sequence)
+      }
+    }
+  }
+
+  private missingReportToolCallDenial(memberId: AgentTeamMemberId, toolName: string, args: unknown): string | undefined {
+    if (!this.missingReportActiveTurns.has(memberId)) return undefined
+    const obligations = this.missingReportObligations.get(memberId)
+    if (obligations === undefined || obligations.size === 0) return undefined
+    return missingReportToolDenial([...obligations.values()], toolName, args)
+  }
+
+  private maybeNudgeMissingReport(member: AgentTeamAgentMember, agent: Agent): void {
+    const ledger = this.ledger
+    if (!this.accepting || ledger === undefined) return
+    if (this.memberFailures.get(member.memberId)?.runtime !== undefined) return
+    if (this.contextManagement.isTransitioning(member.memberId)) return
+    if (agent.inbox.nextStep.length > 0 || agent.inbox.nextTurn.length > 0) return
+    const byScope = this.missingReportObligations.get(member.memberId)
+    if (byScope === undefined || byScope.size === 0) return
+    const owed: MissingReportObligation[] = []
+    for (const [key, obligation] of byScope) {
+      if (ledger.memberRepliedSince(member.memberId, obligation.scope, obligation.sourceSequence)) {
+        byScope.delete(key)
+      } else if (!obligation.nudged) {
+        owed.push(obligation)
+      }
+    }
+    if (byScope.size === 0) this.missingReportObligations.delete(member.memberId)
+    if (owed.length === 0) return
+    for (const obligation of owed) obligation.nudged = true
+    const hint = createUserMessage({
+      content: [{ type: 'text', text: missingReportReminderText(owed) }],
+      source: { kind: AGENT_TEAM_PLUGIN_ID, form: 'notice', summary: TEAM_MISSING_REPORT_NOTICE_SUMMARY },
+    })
+    try {
+      // Standard notice context for the next request; deliberately does not wake an idle driver.
+      agent.inject(hint)
+      this.ctx.logger.info(`agent-team: missing-report reminder queued for ${this.memberScope(member.memberId, agent.id)} (${owed.length} source(s))`)
+    } catch (error) {
+      for (const obligation of owed) obligation.nudged = false
+      this.ctx.logger.warn(`agent-team: missing-report reminder failed for ${this.memberScope(member.memberId, agent.id)}: ${failureMessage(error)}`)
+    }
+  }
+
   /**
    * Wake from durable unread state with bounded facts. One correlated line states what the wake did: its cause, the attempt it spent,
    * and whether the notice was queued, already carried by a recovery instruction, skipped, or failed. A queued notice is delivery intent, not evidence the model read it.
@@ -7313,6 +7414,7 @@ export default class AgentTeam extends TypertRemoteService {
     }
     const existingInboxHint = pending.find(message => this.isInboxNotice(message))
     if (existingInboxHint !== undefined) this.removeExpectedTeamWake(agent, existingInboxHint)
+    this.recordMissingReportObligations(member, material)
     const notice = this.notificationText(agent, notifications, member.memberId, mainNotifications, plan, '', memberReminders, material.workers)
     const hint = createUserMessage({
       content: [{ type: 'text', text: notice.text }],
@@ -7376,7 +7478,7 @@ export default class AgentTeam extends TypertRemoteService {
 
   /** Every Team-authored notice, including the acceptance reminder: a queued one is Host context, not the Member's own unfinished input, so it must not pin the current generation. */
   private isTeamWake(message: UserMessage): boolean {
-    return this.isInboxNotice(message) || this.isRecoveryNotice(message) || isAcceptanceNotice(message)
+    return this.isInboxNotice(message) || this.isRecoveryNotice(message) || isAcceptanceNotice(message) || isMissingReportNotice(message)
   }
 
   private trackTeamWake(agent: Agent, message: UserMessage): void {
