@@ -212,3 +212,9 @@
   .activityRow { padding-inline: 0; }
   .newUpdates { max-width: calc(100% - 16px); }
 }
+
+/* The Thread header's follower count sits under the title, outside the action band so the band keeps
+   its own action groups and labels. */
+.followerSeat {
+  margin-top: 6px;
+}

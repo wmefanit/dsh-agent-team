@@ -206,6 +206,8 @@ import type {
   AgentTeamSubscriptionScriptSource,
   AgentTeamDelegationTarget,
   AgentTeamUpdateMemberRequest,
+  AgentTeamFollower,
+  AgentTeamFollowerReason,
   AgentTeamView,
   AgentTeamWorkerAnswer,
   AgentTeamWorkerSteerAdmission,
@@ -299,8 +301,10 @@ export const TASK_BOARD_FINISHED_PER_PROJECT = 5
  * membership-derived rule stays in force for the segments that ran under it. Version 10 lets a Task start or a
  * promotion name the accountable a transfer could reach: an Agent owner no longer starts as accountable and transfers
  * in a second write, and a promotion that names one records it instead of the promoter.
+ * Version 11 lets the Human end another Member's Attention without impersonating that Member: a Thread or Main stream
+ * Attention record may name a different target, and replay accepts that shape only from version 11.
  */
-export const AGENT_TEAM_RULES_VERSION = 10
+export const AGENT_TEAM_RULES_VERSION = 11
 
 /**
  * The bounded, single-line reason a finished run gives its Thread. It is derived
@@ -3902,27 +3906,28 @@ export class AgentTeamLedger {
         throw new Error('A Main stream Attention request takes projectRef or a Thread ref, never both')
       }
       if (request.projectRef !== undefined) return this.writeMainAttention(actor, request)
+      const targetMemberId = this.attentionTargetMember(actor, request)
       const { task, thread } = this.threadContextForActor(actor, request.workspaceId, request)
-      const current = this.attentionFor(actor.memberId, thread.threadRef)
+      const current = this.attentionFor(targetMemberId, thread.threadRef)
       if (request.action === 'follow') {
         // A closed Thread takes one write besides its resolution: the follow that returns somebody to it. Closing
         // ended every Attention row, so without this the follower set could never offer a target again.
         if (task?.resolution === 'closed' && this.state.rulesVersion < 4) throw new Error(`Task '${task.taskRef}' is closed; reopen it before following`)
         if (current !== undefined) throw new Error(`Member is already following Thread '${thread.threadRef}'`)
-        const attention = this.followAttention(actor.memberId, thread.threadRef, 'self')
+        const attention = this.followAttention(targetMemberId, thread.threadRef, 'self')
         const operation: AgentTeamThreadAttentionChangedOperation = Object.freeze({
           ...this.operationBase(request, this.nextSequence()), kind: 'team/thread-attention-changed',
-          data: Object.freeze({ workspaceId: request.workspaceId, action: 'follow', memberId: actor.memberId,
+          data: Object.freeze({ workspaceId: request.workspaceId, action: 'follow', memberId: targetMemberId,
             ...(task === undefined ? {} : { task }), thread, inbox: this.inboxDelta([attention]) }),
         })
         return this.commitOperation(operation, () => this.attentionResult(operation))
       }
       if (current === undefined) throw new Error(`Member is already unfollowed from Thread '${thread.threadRef}'`)
-      if (task !== undefined && this.hasActiveClaim(actor.memberId, task.taskRef)) throw new Error(`Member cannot unfollow Thread '${thread.threadRef}' while owning an active Claim on Task '${task.taskRef}'; finish the work or release the Claim first`)
+      if (targetMemberId === actor.memberId && task !== undefined && this.hasActiveClaim(targetMemberId, task.taskRef)) throw new Error(`Member cannot unfollow Thread '${thread.threadRef}' while owning an active Claim on Task '${task.taskRef}'; finish the work or release the Claim first`)
       const operation: AgentTeamThreadAttentionChangedOperation = Object.freeze({
         ...this.operationBase(request, this.nextSequence()), kind: 'team/thread-attention-changed',
-        data: Object.freeze({ workspaceId: request.workspaceId, action: 'unfollow', memberId: actor.memberId,
-          ...(task === undefined ? {} : { task }), thread, inbox: this.inboxDelta([], [{ memberId: actor.memberId, threadRef: thread.threadRef }], [], this.directMarkersFor(actor.memberId, thread.threadRef)) }),
+        data: Object.freeze({ workspaceId: request.workspaceId, action: 'unfollow', memberId: targetMemberId,
+          ...(task === undefined ? {} : { task }), thread, inbox: this.inboxDelta([], [{ memberId: targetMemberId, threadRef: thread.threadRef }], [], this.directMarkersFor(targetMemberId, thread.threadRef)) }),
       })
       return this.commitOperation(operation, () => this.attentionResult(operation))
     })
@@ -3943,13 +3948,14 @@ export class AgentTeamLedger {
     // following one cannot be the door that gets a Member in.
     this.requireProjectWriteActor(actor, project.projectRef)
     const projectRef = project.projectRef
-    const current = this.mainAttentionForFrom(this.state, actor.memberId, projectRef)
+    const targetMemberId = this.attentionTargetMember(actor, request)
+    const current = this.mainAttentionForFrom(this.state, targetMemberId, projectRef)
     if (request.action === 'follow') {
       if (current !== undefined) throw new Error(`Member is already following the Main stream of Project '${projectRef}'`)
-      const attention = this.startMainAttention(actor.memberId, projectRef, (this.mainSourcesFrom(this.state, projectRef).at(-1)?.sequence ?? 0) + 1, 'self')
+      const attention = this.startMainAttention(targetMemberId, projectRef, (this.mainSourcesFrom(this.state, projectRef).at(-1)?.sequence ?? 0) + 1, 'self')
       const operation: AgentTeamMainAttentionChangedOperation = Object.freeze({
         ...this.operationBase(request, this.nextSequence()), kind: 'team/main-attention-changed',
-        data: Object.freeze({ workspaceId: request.workspaceId, action: 'follow', memberId: actor.memberId, project: project,
+        data: Object.freeze({ workspaceId: request.workspaceId, action: 'follow', memberId: targetMemberId, project: project,
           inbox: this.inboxDelta([], [], [], [], [], [], [], [], [], [], [attention], []) }),
       })
       return this.commitOperation(operation, () => this.mainAttentionResult(operation, attention))
@@ -3959,15 +3965,15 @@ export class AgentTeamLedger {
     // end: an unfollow would record an operation that changes nothing while
     // answering as though the row was gone, and the next unfollow would
     // commit again. Refuse it instead of recording a lie.
-    if (actor.memberId === AGENT_TEAM_HUMAN_MEMBER_ID) {
+    if (targetMemberId === AGENT_TEAM_HUMAN_MEMBER_ID) {
       throw new Error(`The Human's Main stream Attention follows from owning Project '${projectRef}' and cannot be unfollowed; read the stream to acknowledge its updates`)
     }
-    const stored = this.state.mainAttention.get(mainAttentionKey(actor.memberId, projectRef))
+    const stored = this.state.mainAttention.get(mainAttentionKey(targetMemberId, projectRef))
     const operation: AgentTeamMainAttentionChangedOperation = Object.freeze({
       ...this.operationBase(request, this.nextSequence()), kind: 'team/main-attention-changed',
-      data: Object.freeze({ workspaceId: request.workspaceId, action: 'unfollow', memberId: actor.memberId, project: project,
+      data: Object.freeze({ workspaceId: request.workspaceId, action: 'unfollow', memberId: targetMemberId, project: project,
         inbox: this.inboxDelta([], [], [], [], [], [], [], [], [], [], [],
-          stored === undefined ? [] : [{ memberId: actor.memberId, projectRef }]) }),
+          stored === undefined ? [] : [{ memberId: targetMemberId, projectRef }]) }),
     })
     return this.commitOperation(operation, () => this.mainAttentionResult(operation, undefined))
   }
@@ -4431,7 +4437,7 @@ export class AgentTeamLedger {
 
   threadObservations(actor: AgentTeamHumanActor, request: AgentTeamThreadObservationsRequest): AgentTeamThreadObservations {
     this.assertHumanActor(actor)
-    const { task, thread } = this.threadContextForActor(actor, request.workspaceId, request, 'read')
+    const { task, thread, projectRef } = this.threadContextForActor(actor, request.workspaceId, request, 'read')
     const limit = request.limit ?? 50
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('observation limit must be an integer between 1 and 100')
     const threadRef = thread.threadRef
@@ -4442,8 +4448,11 @@ export class AgentTeamLedger {
     const observations = log.slice(-limit)
       .map(event => Object.freeze({ sequence: event.sequence, threadRef, ...(task === undefined ? {} : { taskRef: task.taskRef }),
         memberId: event.memberId, action: event.action }))
+    const followers = [...this.state.attentionByThread.get(threadRef) ?? []]
     return Object.freeze({ items: Object.freeze(observations), hasMore: log.length > observations.length,
-      followers: Object.freeze([...this.state.attentionByThread.get(threadRef) ?? []]) })
+      followers: Object.freeze(followers),
+      followerDetails: Object.freeze(followers.map(memberId => Object.freeze({ memberId,
+        reason: this.followerReasonFrom(this.state, projectRef, memberId, task?.taskRef) }))) })
   }
 
   /** Every operation carrying an inbox delta drives the Inbox projection; the payload shape decides, not a per-kind list. */
@@ -4799,7 +4808,7 @@ export class AgentTeamLedger {
   private assembleView(request: AgentTeamViewRequest, memberId: AgentTeamMemberId | undefined,
     { cursor, direction }: ViewPageArguments, access: ViewAccess, { selected, hasMore }: ViewSelection,
     { catalogThreads, catalogTasks, taskNumbers, items }: ViewCatalog): AgentTeamView {
-    const { projects, projectRefs } = access
+    const { projects, projectRefs, projectRefFilter } = access
     const initialization = this.initialization()
     const nextCursor = selected.length === 0 ? cursor : direction === 'before' ? selected[0]!.sequence : selected.at(-1)!.sequence
     const directory = this.assembleViewDirectory(request, memberId, access)
@@ -4809,6 +4818,7 @@ export class AgentTeamLedger {
         .map(workspaceId => Object.freeze({ workspaceId, default: workspaceId === this.state.members.get(memberId)?.workspaceId }))),
       projects: Object.freeze(projects),
       ...(directory === undefined ? {} : { directory }),
+      ...(memberId !== undefined || projectRefFilter === undefined ? {} : { mainFollowers: this.mainFollowerDetailsFrom(this.state, projectRefFilter) }),
       // Project participation is derived, so this roster is too: every Member
       // that takes part in a visible Project, by explicit enrolment a ledger
       // still carries or by having taken part in one of its Threads. Reading
@@ -6103,17 +6113,22 @@ export class AgentTeamLedger {
   ): void {
     if (operation.kind === 'team/thread-attention-changed') {
       const actor = operation.actor.kind === 'member' ? assertMember() : (assertHuman(), undefined)
-      if (operation.actor.kind === 'host' || operation.data.memberId !== operation.actor.memberId) throw new Error('Attention operation has wrong actor')
+      const otherTarget = operation.actor.kind !== 'host' && operation.data.memberId !== operation.actor.memberId
+      if (operation.actor.kind === 'host'
+        || (otherTarget && (projection.rulesVersion < 11 || operation.actor.kind !== 'human' || operation.data.action !== 'unfollow'))) {
+        throw new Error('Attention operation has wrong actor')
+      }
       const thread = projection.threads.get(operation.data.thread.threadRef)
       const task = operation.data.task
       const currentTask = thread?.taskRef === undefined ? undefined : projection.tasks.get(thread.taskRef)
       const projectRef = thread === undefined ? undefined : this.projectRefForThreadFrom(projection, thread.threadRef)
       if (thread === undefined || projectRef === undefined || !this.sameThread(thread, operation.data.thread)
         || (task === undefined ? currentTask !== undefined : currentTask === undefined || !this.sameTask(currentTask, task) || thread.taskRef !== task.taskRef)
-        || (actor !== undefined && !this.participatesInProjectWorkspaceFrom(projection, projectRef, actor.memberId))) throw new Error('invalid Attention operation')
+        || (actor !== undefined && !this.participatesInProjectWorkspaceFrom(projection, projectRef, actor.memberId))
+        || (otherTarget && !projection.members.has(operation.data.memberId))) throw new Error('invalid Attention operation')
       const current = this.attentionForFrom(projection, operation.data.memberId, thread.threadRef)
       if ((operation.data.action === 'follow' && ((projection.rulesVersion < 4 && task?.resolution === 'closed') || current !== undefined))
-        || (operation.data.action === 'unfollow' && (current === undefined || (task !== undefined && this.hasActiveClaimFrom(projection, operation.data.memberId, task.taskRef))))) {
+        || (operation.data.action === 'unfollow' && (current === undefined || (!otherTarget && task !== undefined && this.hasActiveClaimFrom(projection, operation.data.memberId, task.taskRef))))) {
         throw new Error('invalid Attention transition')
       }
       const expected = operation.data.action === 'follow'
@@ -6257,11 +6272,16 @@ export class AgentTeamLedger {
   ): void {
     if (operation.kind === 'team/main-attention-changed') {
       const actor = operation.actor.kind === 'member' ? assertMember() : (assertHuman(), undefined)
-      if (operation.actor.kind === 'host' || operation.data.memberId !== operation.actor.memberId) throw new Error('Main stream Attention operation has wrong actor')
+      const otherTarget = operation.actor.kind !== 'host' && operation.data.memberId !== operation.actor.memberId
+      if (operation.actor.kind === 'host'
+        || (otherTarget && (projection.rulesVersion < 11 || operation.actor.kind !== 'human' || operation.data.action !== 'unfollow'))) {
+        throw new Error('Main stream Attention operation has wrong actor')
+      }
       const project = projection.projects.get(operation.data.project.projectRef)
       if (project === undefined || project.workspaceId !== operation.data.project.workspaceId || project.name !== operation.data.project.name
         || project.state !== operation.data.project.state
-        || (actor !== undefined && !this.participatesInProjectWorkspaceFrom(projection, project.projectRef, actor.memberId))) {
+        || (actor !== undefined && !this.participatesInProjectWorkspaceFrom(projection, project.projectRef, actor.memberId))
+        || (otherTarget && !projection.members.has(operation.data.memberId))) {
         throw new Error('invalid Main stream Attention operation')
       }
       const current = this.mainAttentionForFrom(projection, operation.data.memberId, project.projectRef)
@@ -8727,6 +8747,37 @@ export class AgentTeamLedger {
     return [...found]
   }
 
+  /**
+   * Resolve whose Attention one request changes. A Member only ever changes its
+   * own; the Human may also end another Member's follow, but never impersonate
+   * them to start one, and only on a ledger that adopted version 11.
+   */
+  private attentionTargetMember(actor: AgentTeamHumanActor | AgentTeamMemberActor,
+    request: AgentTeamAuthorizedThreadAttentionRequest): AgentTeamMemberId {
+    const target = request.targetMemberId ?? actor.memberId
+    if (target === actor.memberId) return target
+    if (actor.kind !== 'human') throw new Error('Only the Human may change another Member\'s Attention')
+    if (this.state.rulesVersion < 11) {
+      throw new Error(`Changing another Member's Attention needs rules version 11; this ledger runs version ${this.state.rulesVersion}`)
+    }
+    if (request.action !== 'unfollow') throw new Error('The Human may only unfollow another Member\'s Attention')
+    if (target === AGENT_TEAM_HUMAN_MEMBER_ID) throw new Error('The Human\'s Attention cannot be changed by another Member')
+    if (!this.state.members.has(target)) throw new Error(`unknown Member '${target}'`)
+    return target
+  }
+
+  /** Why one current follower is on a Thread or Main stream list, from the state that decides waking. */
+  private followerReasonFrom(projection: Projection, projectRef: AgentTeamProjectRef, memberId: AgentTeamMemberId,
+    taskRef?: AgentTeamTaskRef): AgentTeamFollowerReason {
+    if (taskRef !== undefined && this.hasActiveClaimFrom(projection, memberId, taskRef)) return 'claim'
+    return this.isProjectOwnerFrom(projection, projectRef, memberId) ? 'project-owner' : 'self'
+  }
+
+  private mainFollowerDetailsFrom(projection: Projection, projectRef: AgentTeamProjectRef): readonly AgentTeamFollower[] {
+    return Object.freeze(this.mainStreamRecipientsFrom(projection, projectRef)
+      .map(memberId => Object.freeze({ memberId, reason: this.followerReasonFrom(projection, projectRef, memberId) })))
+  }
+
   private attentionFor(memberId: AgentTeamMemberId, threadRef: AgentTeamThreadRef): AgentTeamThreadAttention | undefined {
     return this.attentionForFrom(this.state, memberId, threadRef)
   }
@@ -10270,11 +10321,13 @@ export class AgentTeamLedger {
 
   /** A replayed Attention request must address the same scope it first wrote, whichever face it used. */
   private assertSameAttention(operation: AgentTeamOperation, request: AgentTeamAuthorizedThreadAttentionRequest): void {
+    const targetMemberId = request.targetMemberId ?? request.actor.memberId
     if (operation.kind === 'team/main-attention-changed') {
       if (request.projectRef === undefined || !this.sameActor(operation.actor, request.actor)
         || operation.data.workspaceId !== request.workspaceId
         || operation.data.project.projectRef !== request.projectRef
-        || operation.data.action !== request.action) this.throwRequestCollision(request.requestId)
+        || operation.data.action !== request.action
+        || operation.data.memberId !== targetMemberId) this.throwRequestCollision(request.requestId)
       return
     }
     if (operation.kind !== 'team/thread-attention-changed' || !this.sameActor(operation.actor, request.actor)
@@ -10282,7 +10335,8 @@ export class AgentTeamLedger {
       || (request.threadRef !== undefined && operation.data.thread.threadRef !== request.threadRef)
       || (request.taskRef !== undefined && operation.data.task?.taskRef !== request.taskRef)
       || (request.threadRef === undefined && request.taskRef === undefined)
-      || operation.data.action !== request.action) this.throwRequestCollision(request.requestId)
+      || operation.data.action !== request.action
+      || operation.data.memberId !== targetMemberId) this.throwRequestCollision(request.requestId)
   }
 
   private assertSameThreadRead(operation: AgentTeamOperation, request: AgentTeamAuthorizedThreadReadRequest): asserts operation is AgentTeamThreadReadOperation {

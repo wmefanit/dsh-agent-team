@@ -1142,6 +1142,7 @@ describe('AgentTeam durable Thread Attention ledger', () => {
       ],
       // The observation history keeps both transitions; followers is the current state they lead to.
       followers: [AGENT_TEAM_HUMAN_MEMBER_ID],
+      followerDetails: [{ memberId: AGENT_TEAM_HUMAN_MEMBER_ID, reason: 'project-owner' }],
       // Both transitions fit the default window, so nothing older is hidden.
       hasMore: false,
     })

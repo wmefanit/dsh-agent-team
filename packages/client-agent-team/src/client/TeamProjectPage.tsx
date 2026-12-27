@@ -276,11 +276,14 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
         members={members}
         projectMemberIds={projectMemberIds}
         projectOwnerIds={projectOwnerIds}
+        mainFollowers={view.mainFollowers}
         drafts={drafts}
         mainStreamHistory={mainStreamHistory}
         readMainStream={readMainStream}
         postMainMessage={postMainMessage}
         startThread={startThread}
+        changeAttention={changeAttention}
+        onFollowersChanged={() => refresh()}
         putAttachment={putAttachment}
         getAttachment={getAttachment}
         {...(openAttachment === undefined ? {} : { openAttachment })}

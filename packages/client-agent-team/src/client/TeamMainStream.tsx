@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type {
-  AgentTeamClientMemberStatus, AgentTeamMainTimelineEntry, AgentTeamMemberId, AgentTeamMessageRef,
+  AgentTeamClientMemberStatus, AgentTeamFollower, AgentTeamMainTimelineEntry, AgentTeamMemberId, AgentTeamMessageRef,
   AgentTeamProjectRef, AgentTeamTaskRef, AgentTeamThreadRef,
 } from '@contexera/dsh-agent-team/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
@@ -8,7 +8,8 @@ import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TeamConversationProps } from './slots.ts'
 import type { TeamDraftKey, TeamDraftStore } from './drafts.ts'
 import type { ProjectReply, ProjectSendMode } from './composer-sends.ts'
-import { mergeSettledComposerUploads, reconcileComposerUploads, type ComposerUpload } from './requests.ts'
+import { mergeSettledComposerUploads, mintRequestId, reconcileComposerUploads, type ComposerUpload } from './requests.ts'
+import { TeamFollowerControl } from './TeamFollowerControl.tsx'
 import { mainEntryKey, useMainStream } from './main-stream.ts'
 import { renderMainStreamEntry } from './main-stream-entries.tsx'
 import { TeamComposer } from './TeamComposer.tsx'
@@ -30,11 +31,15 @@ interface TeamMainStreamProps {
   readonly members: readonly AgentTeamClientMemberStatus[]
   readonly projectMemberIds: ReadonlySet<AgentTeamMemberId>
   readonly projectOwnerIds: ReadonlySet<AgentTeamMemberId>
+  /** Human-only current followers of this Project's Main stream, with the Host's reasons. */
+  readonly mainFollowers?: readonly AgentTeamFollower[] | undefined
   readonly drafts: TeamDraftStore
   readonly mainStreamHistory: TeamConversationProps['mainStreamHistory']
   readonly readMainStream: TeamConversationProps['readMainStream']
   readonly postMainMessage: TeamConversationProps['postMainMessage']
   readonly startThread: TeamConversationProps['startThread']
+  readonly changeAttention: TeamConversationProps['changeAttention']
+  readonly onFollowersChanged?: (() => void | Promise<unknown>) | undefined
   readonly putAttachment: TeamConversationProps['putAttachment']
   readonly getAttachment: TeamConversationProps['getAttachment']
   readonly openAttachment?: TeamConversationProps['openAttachment']
@@ -71,8 +76,8 @@ function replyFromMessage({ message }: MessageEntry, nameOf: (memberId: AgentTea
 
 /** Rules version 2 Project reading: the Main stream timeline and its composer. Message, activity and card entries arrive from the Host already ordered. */
 export function TeamMainStream({
-  workspaceId, projectRef, humanName, humanAvatarUrl, humanMemberId, members, projectMemberIds, projectOwnerIds, drafts,
-  mainStreamHistory, readMainStream, postMainMessage, startThread, putAttachment, getAttachment, openAttachment, loadAttachmentApplications, subscribeChanges,
+  workspaceId, projectRef, humanName, humanAvatarUrl, humanMemberId, members, projectMemberIds, projectOwnerIds, mainFollowers, drafts,
+  mainStreamHistory, readMainStream, postMainMessage, startThread, changeAttention, onFollowersChanged, putAttachment, getAttachment, openAttachment, loadAttachmentApplications, subscribeChanges,
   openRef, onResolveTaskRefs, onResolveThreadRefs, projectNameOf, memberOf, openMemberSession, onOpenDiscussion, onOpenTask, onTaskStarted, t,
 }: TeamMainStreamProps) {
   const stream = useMainStream({ workspaceId, projectRef, mainStreamHistory, readMainStream, subscribeChanges })
@@ -126,6 +131,12 @@ export function TeamMainStream({
     const handle = handleByMember.get(memberId)
     return handle === undefined ? memberId : `@${handle}`
   }, [handleByMember, humanMemberId, humanName])
+
+  const removeFollower = async (memberId: AgentTeamMemberId): Promise<void> => {
+    const result = await changeAttention({ requestId: mintRequestId(), workspaceId, projectRef, action: 'unfollow', targetMemberId: memberId })
+    if (!result.ok) throw new Error(result.error.message)
+    await onFollowersChanged?.()
+  }
 
   const clearSendFeedback = useCallback((): void => {
     setNotice(undefined)
@@ -249,7 +260,17 @@ export function TeamMainStream({
     entry => entry.occurredAt,
   )
 
-  return <>
+  return <div className={css.mainStreamShell}>
+    <div className={css.mainFollowerBar}>
+      <TeamFollowerControl
+        followers={(mainFollowers ?? []).map(follower => follower.memberId)}
+        details={mainFollowers}
+        humanMemberId={humanMemberId}
+        memberName={nameOf}
+        onRemove={removeFollower}
+        t={t}
+      />
+    </div>
     <section ref={timeline.ref} onScroll={timeline.onScroll} className={css.timeline} aria-label={t('timelineLabel')}>
       <div className={css.timelineContent}>
         {stream.loading && entries.length === 0 && stream.error === undefined && <div className={css.emptySurface}><p className={css.loadingState}><span className={css.loadingMark} aria-hidden="true" />{t('loadingMainStream')}</p></div>}
@@ -290,5 +311,5 @@ export function TeamMainStream({
       toolbarExtra={<TeamThreadStartControls open={startingThread} asTask={asTask} pending={pending} onOpenChange={toggleThreadStart} onAsTaskChange={changeAsTask} t={t} />}
       t={t}
     />
-  </>
+  </div>
 }

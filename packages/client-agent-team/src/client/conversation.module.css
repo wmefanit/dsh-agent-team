@@ -1028,3 +1028,18 @@
   outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: 2px;
 }
+
+/* The Main stream's own three-row seat: follower bar, scrolling timeline, composer. It fills the
+   feedStage cell as one child so the bar never steals a row from the composer. */
+.mainStreamShell {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+.mainFollowerBar {
+  display: flex;
+  justify-content: flex-end;
+  padding: 8px clamp(18px, 3vw, 36px) 0;
+}
