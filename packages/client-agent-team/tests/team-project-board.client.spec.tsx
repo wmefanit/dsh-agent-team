@@ -102,6 +102,7 @@ describe('Team Project board', () => {
     ] })
     fireEvent.click(await b.view.findByRole('button', { name: '# engineering' }))
     const feedTab = await b.view.findByRole('tab', { name: '主对话' })
+    const discussionsTab = b.view.getByRole('tab', { name: '讨论' })
     const boardTab = b.view.getByRole('tab', { name: '看板' })
     // The label is the surface's name alone: a count here would be a second, unasked-for statement.
     const subscriptionsTab = b.view.getByRole('tab', { name: '订阅' })
@@ -109,7 +110,11 @@ describe('Team Project board', () => {
     // Right moves the selection and the focus together, so the reader never has
     // to press a key on a tab that is not the one they are standing on.
     fireEvent.keyDown(b.view.getByRole('tablist'), { key: 'ArrowRight' })
+    expect(discussionsTab.getAttribute('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(discussionsTab)
+    fireEvent.keyDown(b.view.getByRole('tablist'), { key: 'ArrowRight' })
     expect(boardTab.getAttribute('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(boardTab)
     expect(document.activeElement).toBe(boardTab)
     fireEvent.keyDown(b.view.getByRole('tablist'), { key: 'ArrowRight' })
     expect(subscriptionsTab.getAttribute('aria-selected')).toBe('true')
