@@ -5,6 +5,7 @@ import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import { z } from 'zod'
 import { continuationCheckpointRefOf, isAgentTeamContextSource, isAgentTeamSource, matchesProducerKind } from './context-source.ts'
 import type { AgentTeamContextCheckpointRef } from './types/entities.ts'
+import { TEAM_MISSING_REPORT_NOTICE_SUMMARY } from './missing-report-nudge.ts'
 
 export const CONTEXT_CONTINUITY_PROJECTION_KEY = 'contextContinuity'
 
@@ -232,7 +233,8 @@ function isWakeSwapInput(message: UserMessage): boolean {
     && (source.summary === TEAM_INBOX_NOTICE_SUMMARY
       || source.summary === TEAM_RECOVERY_NOTICE_SUMMARY
       || source.summary === TEAM_ACCEPTANCE_NOTICE_SUMMARY
-      || source.summary === TEAM_STAFFING_NOTICE_SUMMARY))
+      || source.summary === TEAM_STAFFING_NOTICE_SUMMARY
+      || source.summary === TEAM_MISSING_REPORT_NOTICE_SUMMARY))
 }
 
 function applyInboxSpliced(state: TeamContextProjectionState, inserted: readonly UserMessage[], afterWakeBoundary: boolean): TeamContextProjectionState {

@@ -35,6 +35,8 @@ interface MemberRuntimeDeps {
   readonly liveMemberContext: (memberId: AgentTeamMemberId) => Context
   /** Agent ids with a turn in flight; shared by reference with the service. */
   readonly runningAgents: ReadonlySet<SessionId>
+  /** Restrict a reminder turn to replying to the source it owes. */
+  readonly missingReportGuard?: (memberId: AgentTeamMemberId, toolName: string, args: unknown) => string | undefined
 }
 
 export class MemberRuntime {

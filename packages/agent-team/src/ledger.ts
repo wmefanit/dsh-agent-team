@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { KvTable } from '@deepseek-ai/dsh-storage-domain'
 import type { SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
+import type { MissingReportScope } from './missing-report-nudge.ts'
 import type {
   AgentTeamActivity,
   AgentTeamActivityMarker,
@@ -1248,6 +1249,19 @@ export class AgentTeamLedger {
   reminderEpisodeExists(taskRef: AgentTeamTaskRef, kind: import('./task-reminders.ts').ReminderKind,
     recipient: AgentTeamMemberId, baselineSequence: number): boolean {
     return this.state.reminderEpisodes.has(reminderEpisodeKey(taskRef, kind, recipient, baselineSequence))
+  }
+
+  /**
+   * Read-only obligation check: has this Member posted a Message in the source
+   * scope after the sequence that woke them? Never acknowledges unread state.
+   */
+  memberRepliedSince(memberId: AgentTeamMemberId, scope: MissingReportScope, afterSequence: number): boolean {
+    if (scope.kind === 'thread') {
+      return this.threadFacts(scope.threadRef).some(fact => fact.sequence > afterSequence
+        && fact.kind === 'message' && fact.message.sender === memberId)
+    }
+    return this.mainSourcesFrom(this.state, scope.projectRef).some(source => source.sequence > afterSequence
+      && source.kind === 'message' && source.message.sender === memberId)
   }
 
   hasUnreadResponsibility(taskRef: AgentTeamTaskRef, recipient: AgentTeamMemberId): boolean {

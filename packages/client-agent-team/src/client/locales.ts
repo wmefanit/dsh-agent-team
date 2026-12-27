@@ -291,6 +291,12 @@ export const zh = {
   // The wake-recycling group. The intro states the one safety fact: a wake
   // past these limits swaps the Member onto a fresh generation, and the event
   // ceiling is what guards the resident memory, not the context size.
+  missingReportNudgeTitle: '漏汇报提醒',
+  missingReportNudgeCollapsedOff: '已关闭',
+  missingReportNudgeCollapsedOn: '已开启',
+  missingReportNudgeIntro: '成员被直接 @ 或派活、正常跑完却没在原帖回结果时，提醒一次回原帖；报错或被停止时不催。',
+  missingReportNudgeEnabled: '开启漏汇报提醒',
+  missingReportNudgeEnabledHint: '关闭后不再提醒；已在内存里的旧提醒也不会再发。',
   wakeRecycleTitle: '换代回收',
   wakeRecycleCollapsedOff: '已关闭',
   wakeRecycleCollapsedOn: '已开启',
@@ -872,6 +878,12 @@ export const en = {
   workerExecutableFor: '{engine} executable path',
   workerExecutableHint: 'Leave empty to find {command} on PATH; fill an absolute path when it is not there.',
   workerExecutablePlaceholder: '/usr/local/bin/{command}',
+  missingReportNudgeTitle: 'Missing-report reminders',
+  missingReportNudgeCollapsedOff: 'Off',
+  missingReportNudgeCollapsedOn: 'On',
+  missingReportNudgeIntro: 'When a Member is directly mentioned or assigned work, finishes normally, and does not reply in the original place, remind it once to reply there. Errors and stops are not nudged.',
+  missingReportNudgeEnabled: 'Enable missing-report reminders',
+  missingReportNudgeEnabledHint: 'Off stops all reminders, including any still queued in memory.',
   wakeRecycleTitle: 'Generation recycling',
   wakeRecycleCollapsedOff: 'Off',
   wakeRecycleCollapsedOn: 'On',

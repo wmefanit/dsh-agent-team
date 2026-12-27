@@ -87,6 +87,7 @@ export class MemberToolPolicy {
   constructor(private readonly deps: {
     readonly ctx: Context
     readonly liveMemberContext: (memberId: AgentTeamMemberId) => Context
+    readonly missingReportGuard?: (memberId: AgentTeamMemberId, toolName: string, args: unknown) => string | undefined
   }) {}
 
   private stateFor(memberId: AgentTeamMemberId): MemberToolState {
@@ -395,6 +396,8 @@ export class MemberToolPolicy {
     agentCtx.tools.guard(execution => {
       if (execution.agent !== scope) return undefined
       const name = execution.name
+      const reminderDenial = this.deps.missingReportGuard?.(memberId, name, execution.arguments)
+      if (reminderDenial !== undefined) return reminderDenial
       const grants = this.members.get(memberId)?.turnGrants
       if (grants?.has(name) && !isReservedToolName(name)) {
         if (execution.toolStep?.agent !== scope) return `Tool "${name}" requires step admission for this Team Member`
