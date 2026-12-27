@@ -2,7 +2,7 @@ import { useId, type ReactNode } from 'react'
 import { SettingsForm, type SettingsFormShell, SettingsValueField, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import { WORKER_ENGINES } from '@contexera/dsh-agent-team/worker-settings'
 import { formLabels } from './locales.ts'
-import { useTeamConfig, useWorkerConfig, useWakeRecycleConfig, type TeamConfigFace, type WakeRecycleConfigState, type WorkerConfigFace, type WakeRecycleConfigFace } from './team-config.ts'
+import { useTeamConfig, useWorkerConfig, useWakeRecycleConfig, useMissingReportNudgeConfig, type TeamConfigFace, type WakeRecycleConfigState, type WorkerConfigFace, type WakeRecycleConfigFace, type MissingReportNudgeConfigFace, type MissingReportNudgeConfigState } from './team-config.ts'
 import type { TeamSettingsProps } from './TeamSettingsSection.tsx'
 import { WORKER_ENGINE_COPY, workerEngineName } from './worker-copy.ts'
 import { SettingsGroup } from './SettingsGroup.tsx'
@@ -243,6 +243,35 @@ export function WorkerSettings(props: { t: TeamSettingsProps['t']; face: WorkerC
               />
             </div>
           })}
+        </div>
+      </div>
+    </SettingsForm>
+  </SettingsGroup>
+}
+
+export function MissingReportNudgeSettings(props: { t: TeamSettingsProps['t']; face: MissingReportNudgeConfigFace }) {
+  const { t, face } = props
+  const state: MissingReportNudgeConfigState = useMissingReportNudgeConfig(face)
+  const on = state.enabled.text === 'true'
+  const locked = !state.writable || state.saving
+  return <SettingsGroup data-missing-report-nudge-settings title={t('missingReportNudgeTitle')}
+    summary={state.available ? (on ? t('missingReportNudgeCollapsedOn') : t('missingReportNudgeCollapsedOff')) : t('settingsUnavailable')} status={configStatus(state, t)}>
+    <p className={css.groupIntro}>{t('missingReportNudgeIntro')}</p>
+    <SettingsForm labels={formLabels(t)} state={state} onSave={face.save} onDiscard={face.discard}>
+      <div className={css.fieldStack}>
+        <div className={css.row}>
+          <div className={css.rowText}>
+            <div className={css.title}>{t('missingReportNudgeEnabled')}</div>
+            <div className={css.desc}>{t('missingReportNudgeEnabledHint')}</div>
+          </div>
+          <div className={css.controls}>
+            <Switch
+              checked={on}
+              label={t('missingReportNudgeEnabled')}
+              disabled={locked}
+              onChange={(next) => { face.setSwitch(next) }}
+            />
+          </div>
         </div>
       </div>
     </SettingsForm>

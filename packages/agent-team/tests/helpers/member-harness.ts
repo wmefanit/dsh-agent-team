@@ -213,6 +213,8 @@ export interface RealHarnessOptions {
   readonly memberReadTool?: 'read' | 'read_image'
   /** Override the wake-recycle thresholds for tests that drive the size ceiling without writing tens of thousands of real events. */
   readonly wakeRecycle?: Partial<{ enabled: boolean; idleMs: number; minContextTokens: number; maxEvents: number }>
+  /** Override the missing-report reminder switch for tests. */
+  readonly missingReportNudge?: Partial<{ enabled: boolean }>
 }
 
 export async function realHarness(
@@ -474,8 +476,9 @@ export async function realHarness(
     ctx.provide('workspaceController', workspaceController)
     // A spec that replays a ledger an older build wrote seeds the domain here, before Team boots over it.
     if (seed !== undefined) await seed(ctx, workspaceId)
-    teamFiber = await ctx.plugin(AgentTeam, options?.wakeRecycle === undefined ? undefined : {
-      wakeRecycle: { ...options.wakeRecycle },
+    teamFiber = await ctx.plugin(AgentTeam, options?.wakeRecycle === undefined && options?.missingReportNudge === undefined ? undefined : {
+      ...options?.wakeRecycle === undefined ? {} : { wakeRecycle: { ...options.wakeRecycle } },
+      ...options?.missingReportNudge === undefined ? {} : { missingReportNudge: { ...options.missingReportNudge } },
     })
     return { ctx, workspaceId, root, checkout, workspaces, workspaceStatus, workspaceController, teamFiber, archived, archiveFailures, presets: ctx.agentPresets as TestablePresets, pressureState, jobsState, human: new TestHuman(ctx, workspaceId), close }
   } catch (initError) {

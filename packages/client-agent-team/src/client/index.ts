@@ -69,8 +69,8 @@ import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { TeamSettingsSection } from './TeamSettingsSection.tsx'
 import {
-  TeamConfigController, WorkerConfigController, WakeRecycleConfigController,
-  teamConfigScope, workerConfigScope, wakeRecycleConfigScope, type TeamConfigSection,
+  TeamConfigController, WorkerConfigController, WakeRecycleConfigController, MissingReportNudgeConfigController,
+  teamConfigScope, workerConfigScope, wakeRecycleConfigScope, missingReportNudgeConfigScope, type TeamConfigSection,
 } from './team-config.ts'
 import { TeamHumanIdentity, TeamHumanProfileWriter } from './human-identity.ts'
 import { ExtraToolGrantsController } from './extra-tool-grants.ts'
@@ -518,6 +518,7 @@ function prepareTeamSettings(ctx: ClientContext) {
   const teamConfig = rowForm === undefined ? undefined : new TeamConfigController(teamConfigScope(rowForm, refreshSettingsRowFence))
   const workerConfig = rowForm === undefined ? undefined : new WorkerConfigController(workerConfigScope(rowForm, refreshSettingsRowFence))
   const wakeRecycleConfig = rowForm === undefined ? undefined : new WakeRecycleConfigController(wakeRecycleConfigScope(rowForm, refreshSettingsRowFence))
+  const missingReportNudgeConfig = rowForm === undefined ? undefined : new MissingReportNudgeConfigController(missingReportNudgeConfigScope(rowForm, refreshSettingsRowFence))
   // The extra-tool editor writes the settings namespace directly. The shared
   // ConfigForm loses the conflict/rejection distinction and also reloads before
   // the Human can review a stale draft.
@@ -539,6 +540,7 @@ function prepareTeamSettings(ctx: ClientContext) {
       teamConfig?.dispose()
       workerConfig?.dispose()
       wakeRecycleConfig?.dispose()
+      missingReportNudgeConfig?.dispose()
     },
     inject: () => ({
       identity: humanIdentity,
@@ -546,6 +548,7 @@ function prepareTeamSettings(ctx: ClientContext) {
       teamConfig,
       workerConfig,
       wakeRecycleConfig,
+      missingReportNudgeConfig,
       extraToolGrants,
       saveName: async (name: string) => humanProfileWriter.setName(name, await currentSettingsFence()),
       uploadAvatar: async (file: File) => {

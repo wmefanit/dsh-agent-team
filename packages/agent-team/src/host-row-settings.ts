@@ -12,6 +12,7 @@ import { DEFAULT_WORKER_CONFIG, type WorkerConfig } from './worker-service.ts'
 import { DEFAULT_WORKER_SANDBOX } from './worker-settings.ts'
 import { DEFAULT_WAKE_RECYCLE, type WakeRecycleConfig } from './wake-recycle.ts'
 import { HUMAN_PROFILE_DEFAULT_NAME, HUMAN_PROFILE_SETTINGS_SCHEMA, readAvatarRef, readHumanName } from './human-profile.ts'
+import { DEFAULT_MISSING_REPORT_NUDGE, type MissingReportNudgeConfig } from './missing-report-nudge.ts'
 import { SIDEBAR_ORDER_SETTINGS_SCHEMA, SIDEBAR_ORDER_VALUE_SCHEMA, type SidebarOrderConfig } from './sidebar-order.ts'
 import {
   EXTRA_TOOL_GRANTS_FIELD, EXTRA_TOOL_GRANTS_VALUE_SCHEMA, sanitizeExtraToolGrants,
@@ -43,6 +44,7 @@ export interface Config {
   webhook: Volatile<WebhookConfig>
   sidebarOrder: Volatile<SidebarOrderConfig>
   extraToolGrants: Volatile<string[]>
+  missingReportNudge: Volatile<MissingReportNudgeConfig>
 }
 
 /**
@@ -56,6 +58,14 @@ const WAKE_RECYCLE_VALUE = z.object({
   minContextTokens: z.number().min(0).default(DEFAULT_WAKE_RECYCLE.minContextTokens),
   maxEvents: z.number().min(0).default(DEFAULT_WAKE_RECYCLE.maxEvents),
 })
+
+/** Master switch for the one-shot missing-report reminder. */
+const MISSING_REPORT_NUDGE_VALUE = z.object({
+  enabled: z.boolean().default(DEFAULT_MISSING_REPORT_NUDGE.enabled),
+})
+
+/** The missing-report reminder switch as one volatile group. */
+export const MISSING_REPORT_NUDGE_SETTINGS_SCHEMA = MISSING_REPORT_NUDGE_VALUE.default({}).volatile()
 
 /** Member input budget, checked before each request; a tool result can exceed it between requests. */
 const MEMBER_COMPACTION_VALUE = z.object({
@@ -117,12 +127,13 @@ export const TEAM_HOST_ROW_SETTINGS_SCHEMA = z.object({
   memberCompaction: MEMBER_COMPACTION_SETTINGS_SCHEMA,
   worker: WORKER_SETTINGS_SCHEMA,
   webhook: WEBHOOK_SETTINGS_SCHEMA,
+  missingReportNudge: MISSING_REPORT_NUDGE_SETTINGS_SCHEMA,
   sidebarOrder: SIDEBAR_ORDER_SETTINGS_SCHEMA,
   [EXTRA_TOOL_GRANTS_FIELD]: EXTRA_TOOL_GRANTS_SETTINGS_SCHEMA,
 })
 
 /** Every field the row stores, in the order a migration writes them. */
-export const HOST_ROW_FIELDS = ['name', 'avatarRef', 'wakeRecycle', 'memberCompaction', 'worker', 'webhook', 'sidebarOrder', EXTRA_TOOL_GRANTS_FIELD] as const
+export const HOST_ROW_FIELDS = ['name', 'avatarRef', 'wakeRecycle', 'memberCompaction', 'worker', 'webhook', 'missingReportNudge', 'sidebarOrder', EXTRA_TOOL_GRANTS_FIELD] as const
 
 export type HostRowField = typeof HOST_ROW_FIELDS[number]
 
@@ -134,6 +145,7 @@ interface HostRowValues {
   readonly memberCompaction: MemberCompactionConfig
   readonly worker: WorkerConfig
   readonly webhook: WebhookConfig
+  readonly missingReportNudge: MissingReportNudgeConfig
   readonly sidebarOrder: SidebarOrderConfig
   readonly [EXTRA_TOOL_GRANTS_FIELD]: string[]
 }
@@ -183,6 +195,7 @@ const CARRY: { readonly [K in HostRowField]: Carry<HostRowValues[K]> } = {
   memberCompaction: carriedGroup(MEMBER_COMPACTION_VALUE),
   worker: carriedGroup(WORKER_VALUE),
   webhook: carriedGroup(WEBHOOK_VALUE),
+  missingReportNudge: carriedGroup(MISSING_REPORT_NUDGE_VALUE),
   sidebarOrder: carriedGroup(SIDEBAR_ORDER_VALUE_SCHEMA),
   [EXTRA_TOOL_GRANTS_FIELD]: raw => {
     if (!Array.isArray(raw)) return undefined

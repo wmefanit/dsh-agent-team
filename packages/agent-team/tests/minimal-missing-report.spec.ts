@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { TEAM_MISSING_REPORT_NOTICE_SUMMARY } from '../src/missing-report-nudge.ts'
-import { realHarness, requestId, ScriptedAdapter, textResponse, toolCallResponse, waitFor } from './helpers/member-harness.ts'
+import { GatedAdapter, realHarness, requestId, ScriptedAdapter, textResponse, toolCallResponse, waitFor } from './helpers/member-harness.ts'
 
 function hasMissingReportNotice(agent: { session: { deriveMessages: () => readonly { source: unknown; content: unknown }[] } }): boolean {
   return agent.session.deriveMessages().some(message => (message.source as { summary?: string }).summary === TEAM_MISSING_REPORT_NOTICE_SUMMARY)
@@ -85,5 +85,54 @@ describe('minimal missing-report reminder', () => {
     await new Promise(resolve => setTimeout(resolve, 50))
     expect(adapter.requests).toHaveLength(1)
     expect(hasMissingReportNotice(agent)).toBe(false)
+  }, 20_000)
+
+  it('does not remind after the turn ended with an error', async () => {
+    const adapter = new ScriptedAdapter()
+    adapter.failWith = new Error('model unavailable')
+    const { ctx, workspaceId } = await realHarness(adapter)
+    const project = await ctx.agentTeam.createProject({ requestId: requestId('project'), workspaceId, name: 'Release', description: 'Check release' })
+    const projectRef = project.project.projectRef
+    const added = await ctx.agentTeam.addMember({ requestId: requestId('member'), workspaceId,
+      handle: 'broken', description: 'Fails its turn', presetId: 'team-member', projectRefs: [projectRef], model: { provider: 'mock', model: 'mock' } })
+    const agent = ctx.agents.get(added.status.member.sessionId)!
+    await ctx.agentTeam.postMainMessage({ requestId: requestId('mention'), workspaceId, projectRef, body: '@broken please check' })
+    await waitFor(() => adapter.requests.length >= 1 ? true : undefined)
+    await agent.whenIdle()
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(agent.inbox.nextStep.some(message => (message.source as { summary?: string }).summary === TEAM_MISSING_REPORT_NOTICE_SUMMARY)).toBe(false)
+  }, 20_000)
+
+  it('does not remind after the turn was aborted by the operator', async () => {
+    const adapter = new GatedAdapter()
+    const { ctx, workspaceId } = await realHarness(adapter)
+    const project = await ctx.agentTeam.createProject({ requestId: requestId('project'), workspaceId, name: 'Release', description: 'Check release' })
+    const projectRef = project.project.projectRef
+    const added = await ctx.agentTeam.addMember({ requestId: requestId('member'), workspaceId,
+      handle: 'stopped', description: 'Stopped mid-turn', presetId: 'team-member', projectRefs: [projectRef], model: { provider: 'mock', model: 'mock' } })
+    const agent = ctx.agents.get(added.status.member.sessionId)!
+    await ctx.agentTeam.postMainMessage({ requestId: requestId('mention'), workspaceId, projectRef, body: '@stopped please check' })
+    await adapter.started.promise
+    agent.cancel({ kind: 'user' })
+    await agent.whenIdle()
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(adapter.requests).toHaveLength(1)
+    expect(agent.inbox.nextStep.some(message => (message.source as { summary?: string }).summary === TEAM_MISSING_REPORT_NOTICE_SUMMARY)).toBe(false)
+  }, 20_000)
+
+  it('does not remind when the master switch is off', async () => {
+    const adapter = new ScriptedAdapter()
+    const { ctx, workspaceId } = await realHarness(adapter, 'jsonl', undefined, false, undefined, 'memory', { missingReportNudge: { enabled: false } })
+    const project = await ctx.agentTeam.createProject({ requestId: requestId('project'), workspaceId, name: 'Release', description: 'Check release' })
+    const projectRef = project.project.projectRef
+    const added = await ctx.agentTeam.addMember({ requestId: requestId('member'), workspaceId,
+      handle: 'muted', description: 'Switch is off', presetId: 'team-member', projectRefs: [projectRef], model: { provider: 'mock', model: 'mock' } })
+    const agent = ctx.agents.get(added.status.member.sessionId)!
+    adapter.enqueue(textResponse('Finished without replying.'))
+    await ctx.agentTeam.postMainMessage({ requestId: requestId('mention'), workspaceId, projectRef, body: '@muted please check' })
+    await waitFor(() => adapter.requests.length >= 1 ? true : undefined)
+    await agent.whenIdle()
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(agent.inbox.nextStep.some(message => (message.source as { summary?: string }).summary === TEAM_MISSING_REPORT_NOTICE_SUMMARY)).toBe(false)
   }, 20_000)
 })

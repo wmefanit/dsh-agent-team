@@ -3,6 +3,13 @@ import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import { isAgentTeamSource } from './context-source.ts'
 import type { AgentTeamProjectRef, AgentTeamThreadRef } from './types.ts'
 
+/** Host-row default for the missing-report reminder master switch. */
+export interface MissingReportNudgeConfig {
+  readonly enabled: boolean
+}
+
+export const DEFAULT_MISSING_REPORT_NUDGE: MissingReportNudgeConfig = Object.freeze({ enabled: true })
+
 /** Summary of the one-shot notice that asks a Member to report back in the source place. */
 export const TEAM_MISSING_REPORT_NOTICE_SUMMARY = 'Missing report: reply in the original thread.'
 

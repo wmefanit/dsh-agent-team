@@ -332,7 +332,7 @@ import { admissionAttemptRequestId, admissionDeliveryRef, admissionKey, admissio
 export type * from './types.ts'
 export { AGENT_TEAM_HUMAN_HANDLE, AGENT_TEAM_HUMAN_MEMBER_ID, AGENT_TEAM_INITIALIZE_REQUEST_ID } from './ledger.ts'
 export { HUMAN_PROFILE_DEFAULT_NAME, HUMAN_PROFILE_REPO_URL, HUMAN_PROFILE_SETTINGS_SCHEMA, HUMAN_PROFILE_VERSION, assertValidHumanName, normalizeHumanName } from './human-profile.ts'
-export { DEFAULT_WEBHOOK_CONFIG, EXTRA_TOOL_GRANTS_SETTINGS_SCHEMA, HOST_ROW_FIELDS, MEMBER_COMPACTION_SETTINGS_SCHEMA, TEAM_HOST_ROW_SETTINGS_SCHEMA, WAKE_RECYCLE_SETTINGS_SCHEMA, WEBHOOK_SETTINGS_SCHEMA, planHostRowWrite, type Config, type HostRowField, type HostRowWrite, type WebhookConfig } from './host-row-settings.ts'
+export { DEFAULT_WEBHOOK_CONFIG, EXTRA_TOOL_GRANTS_SETTINGS_SCHEMA, HOST_ROW_FIELDS, MEMBER_COMPACTION_SETTINGS_SCHEMA, MISSING_REPORT_NUDGE_SETTINGS_SCHEMA, TEAM_HOST_ROW_SETTINGS_SCHEMA, WAKE_RECYCLE_SETTINGS_SCHEMA, WEBHOOK_SETTINGS_SCHEMA, planHostRowWrite, type Config, type HostRowField, type HostRowWrite, type WebhookConfig } from './host-row-settings.ts'
 export { EXTRA_TOOL_GRANTS_FIELD, extraToolGrantsFrom, sanitizeExtraToolGrants } from './member-tool-grants.ts'
 export { HUMAN_PROFILE_SETTINGS_NAMESPACE, LEGACY_HUMAN_PROFILE_SETTINGS_NAMESPACE } from './human-settings.ts'
 export { humanAvatarsRoot } from './human-avatar.ts'
@@ -634,6 +634,8 @@ export default class AgentTeam extends TypertRemoteService {
   // Process-local only: a restart deliberately forgets old obligations.
   private readonly missingReportObligations = new Map<AgentTeamMemberId, Map<string, MissingReportObligation>>()
   private readonly missingReportActiveTurns = new Set<AgentTeamMemberId>()
+  /** Last turn did not end cleanly (error/aborted/blocked/max-tokens), so do not nudge it. */
+  private readonly missingReportUncleanTurns = new Set<AgentTeamMemberId>()
   private readonly sessionReader = new StoredSessionReader(this.ctx)
   private readonly memberFailures = new Map<AgentTeamMemberId, {
     activation?: AgentTeamMemberDiagnostic
@@ -1294,6 +1296,7 @@ export default class AgentTeam extends TypertRemoteService {
     const disposed = this.memberForAgent(agent)
     if (disposed !== undefined) {
       this.missingReportActiveTurns.delete(disposed.memberId)
+      this.missingReportUncleanTurns.delete(disposed.memberId)
       this.missingReportObligations.delete(disposed.memberId)
     }
     if (!this.accepting) return
@@ -4450,6 +4453,10 @@ export default class AgentTeam extends TypertRemoteService {
         if (event.type === 'compaction/end' && event.data.error === undefined) {
           this.clearCompactionRecovery(member.memberId)
         }
+        if (event.type === 'turn/end') {
+          if (event.data.reason.kind === 'completed') this.missingReportUncleanTurns.delete(member.memberId)
+          else this.missingReportUncleanTurns.add(member.memberId)
+        }
       })
       installMemberCompaction(
         agentCtx, agent, () => this.memberCompactionConfig(),
@@ -7222,6 +7229,10 @@ export default class AgentTeam extends TypertRemoteService {
       + `${memberReminders.length === 0 ? '' : `, ${memberReminders.length} due Member reminder(s)`}, newest unread fact sequence ${newest}`
   }
 
+  private missingReportNudgeEnabled(): boolean {
+    return this.config.missingReportNudge.get().enabled
+  }
+
   private missingReportScopeKey(scope: MissingReportScope): string {
     return scope.kind === 'thread' ? `thread:${scope.threadRef}` : `main:${scope.projectRef}`
   }
@@ -7242,6 +7253,7 @@ export default class AgentTeam extends TypertRemoteService {
   /** Record only direct mentions and task assignments; ordinary chatter creates no obligation. */
   private recordMissingReportObligations(member: AgentTeamAgentMember,
     material: ReturnType<AgentTeamLedger['notificationSnapshot']>): void {
+    if (!this.missingReportNudgeEnabled()) return
     for (const { item, facts } of material.threads) {
       const scope: MissingReportScope = { kind: 'thread', threadRef: item.thread.threadRef }
       for (const fact of facts) {
@@ -7280,7 +7292,14 @@ export default class AgentTeam extends TypertRemoteService {
   private maybeNudgeMissingReport(member: AgentTeamAgentMember, agent: Agent): void {
     const ledger = this.ledger
     if (!this.accepting || ledger === undefined) return
+    if (!this.missingReportNudgeEnabled()) {
+      this.missingReportObligations.delete(member.memberId)
+      return
+    }
     if (this.memberFailures.get(member.memberId)?.runtime !== undefined) return
+    // Only a cleanly completed turn can be "forgot to report"; errors, aborts,
+    // blocked steps and token ceilings are forced stops and must not be nudged.
+    if (this.missingReportUncleanTurns.has(member.memberId)) return
     if (this.contextManagement.isTransitioning(member.memberId)) return
     if (agent.inbox.nextStep.length > 0 || agent.inbox.nextTurn.length > 0) return
     const byScope = this.missingReportObligations.get(member.memberId)

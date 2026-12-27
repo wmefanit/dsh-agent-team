@@ -47,10 +47,15 @@ export interface WakeRecycleSection {
 }
 
 /** The Host row fields this form reads. */
+export interface MissingReportNudgeSection {
+  enabled?: boolean | undefined
+}
+
 export interface TeamConfigSection {
   memberCompaction?: { tokens?: number | undefined } | undefined
   worker?: WorkerSection | undefined
   wakeRecycle?: WakeRecycleSection | undefined
+  missingReportNudge?: MissingReportNudgeSection | undefined
 }
 
 /** The group flattened to the one field the form edits. */
@@ -278,7 +283,7 @@ export function workerConfigScope(form: ConfigForm<TeamConfigSection>, onSaved?:
 }
 
 /** A boolean staged as text, the only shape a form field's draft has. */
-function switchField(field: WorkerField): SettingsFieldSpec {
+function switchField(field: string): SettingsFieldSpec {
   return {
     field,
     format: value => value === true ? 'true' : 'false',
@@ -564,5 +569,84 @@ export class WakeRecycleConfigController implements WakeRecycleConfigFace {
 
 /** Subscribe one rendered settings page to the staged wake-recycling group. */
 export function useWakeRecycleConfig(face: WakeRecycleConfigFace): WakeRecycleConfigState {
+  return useSyncExternalStore(face.subscribe, face.getSnapshot, face.getSnapshot)
+}
+
+/* ---- The missing-report reminder group ---- */
+
+/** The group flattened to the one master switch the form stages. */
+export interface MissingReportNudgeConfigValues {
+  enabled?: boolean | undefined
+}
+
+const MISSING_REPORT_NUDGE_PATH = ['missingReportNudge', 'enabled'] as const
+
+function missingReportNudgeValuesOf(layer: unknown): MissingReportNudgeConfigValues {
+  return { enabled: booleanOf(leafAt(layer, MISSING_REPORT_NUDGE_PATH)) }
+}
+
+function missingReportNudgeOp(op: SettingsFormPathOp): SettingsPathOpView {
+  if (op.path[0] !== 'enabled') throw new TypeError(`the missing-report reminder group stages no field ${String(op.path[0])}`)
+  return op.op === 'set'
+    ? { op: 'set', path: [...MISSING_REPORT_NUDGE_PATH], value: op.value as JsonValue }
+    : { op: 'unset', path: [...MISSING_REPORT_NUDGE_PATH] }
+}
+
+export function missingReportNudgeConfigScope(form: ConfigForm<TeamConfigSection>, onSaved?: () => void): SettingsFormScope<MissingReportNudgeConfigValues> {
+  return {
+    getSnapshot: () => {
+      const snapshot = form.getSnapshot()
+      const stored: MissingReportNudgeConfigValues = {}
+      if (ownAt(snapshot.user, MISSING_REPORT_NUDGE_PATH)) stored.enabled = missingReportNudgeValuesOf(snapshot.user).enabled
+      return {
+        status: snapshot.status,
+        value: snapshot.value === undefined ? undefined : missingReportNudgeValuesOf(snapshot.value),
+        base: missingReportNudgeValuesOf(snapshot.base),
+        user: stored,
+        writable: snapshot.writable,
+        revision: snapshot.revision,
+      }
+    },
+    subscribe: listener => form.subscribe(listener),
+    mutate: async (ops, expectedRevision) => {
+      const accepted = await form.mutate(ops.map(missingReportNudgeOp), expectedRevision)
+      if (accepted) onSaved?.()
+      return accepted
+    },
+  }
+}
+
+export interface MissingReportNudgeConfigState extends SettingsFormShell {
+  enabled: SettingsFieldState
+}
+
+export interface MissingReportNudgeConfigFace extends SettingsFormActions {
+  getSnapshot(): MissingReportNudgeConfigState
+  subscribe(listener: () => void): () => void
+  setSwitch(next: boolean): void
+}
+
+export class MissingReportNudgeConfigController implements MissingReportNudgeConfigFace {
+  private readonly form: SettingsFormModel<MissingReportNudgeConfigValues>
+  private readonly store: SnapshotStore<MissingReportNudgeConfigState>
+  private readonly actions: SettingsFormActions
+
+  constructor(scope: SettingsFormScope<MissingReportNudgeConfigValues>) {
+    this.form = new SettingsFormModel(scope, [switchField('enabled')])
+    this.actions = this.form.actions()
+    this.store = this.form.bind(() => ({ ...this.form.shell(), enabled: this.form.field('enabled') }))
+  }
+
+  readonly getSnapshot = (): MissingReportNudgeConfigState => this.store.getSnapshot()
+  readonly subscribe = (listener: () => void): (() => void) => this.store.subscribe(listener)
+  readonly edit = (field: string, text: string): void => { this.actions.edit(field, text) }
+  readonly resetField = (field: string): void => { this.actions.resetField(field) }
+  readonly setSwitch = (next: boolean): void => { this.actions.edit('enabled', next ? 'true' : 'false') }
+  readonly save = (): void => { this.actions.save() }
+  readonly discard = (): void => { this.actions.discard() }
+  dispose(): void { this.form.dispose() }
+}
+
+export function useMissingReportNudgeConfig(face: MissingReportNudgeConfigFace): MissingReportNudgeConfigState {
   return useSyncExternalStore(face.subscribe, face.getSnapshot, face.getSnapshot)
 }

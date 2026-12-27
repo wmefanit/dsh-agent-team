@@ -8,8 +8,8 @@ import type { ExtraToolGrantsFace } from './extra-tool-grants.ts'
 import { ExtraToolGrantsSettings } from './ExtraToolGrantsSettings.tsx'
 import { EnvironmentCheck } from './EnvironmentCheck.tsx'
 import type { TeamEnvironmentSource } from './environment-check.ts'
-import type { TeamConfigFace, WorkerConfigFace, WakeRecycleConfigFace } from './team-config.ts'
-import { ContextSettings, WorkerSettings, WakeRecycleSettings } from './TeamConfigurationSettings.tsx'
+import type { TeamConfigFace, WorkerConfigFace, WakeRecycleConfigFace, MissingReportNudgeConfigFace } from './team-config.ts'
+import { ContextSettings, WorkerSettings, WakeRecycleSettings, MissingReportNudgeSettings } from './TeamConfigurationSettings.tsx'
 import { HumanProfileSettings } from './HumanProfileSettings.tsx'
 import { ChatStyleSettings } from './ChatStyleSettings.tsx'
 import css from './team-settings.module.css'
@@ -29,6 +29,8 @@ export interface TeamSettingsInjected {
   workerConfig?: WorkerConfigFace | undefined
   /** The Host row's wake-recycling group; absent when the settings service is. */
   wakeRecycleConfig?: WakeRecycleConfigFace | undefined
+  /** The Host row's missing-report reminder switch; absent when the settings service is. */
+  missingReportNudgeConfig?: MissingReportNudgeConfigFace | undefined
   /** The profile-wide exact tool-name grants; absent when either Remote is. */
   extraToolGrants?: ExtraToolGrantsFace | undefined
 }
@@ -41,7 +43,7 @@ export type TeamSettingsProps =
 export function TeamSettingsSection(props: TeamSettingsProps) {
   const { t, identity } = props
   const profile = useHumanIdentity(identity)
-  const hasAgentSettings = props.teamConfig || props.wakeRecycleConfig || props.extraToolGrants || props.workerConfig
+  const hasAgentSettings = props.teamConfig || props.wakeRecycleConfig || props.missingReportNudgeConfig || props.extraToolGrants || props.workerConfig
 
   return <div className={css.section}>
     <h2 className={css.heading}>{t('teamSettingsTitle')}</h2>
@@ -54,6 +56,7 @@ export function TeamSettingsSection(props: TeamSettingsProps) {
       <h3 className={css.category}>{t('teamSettingsAgents')}</h3>
       {props.teamConfig && <ContextSettings t={t} face={props.teamConfig} />}
       {props.wakeRecycleConfig && <WakeRecycleSettings t={t} face={props.wakeRecycleConfig} />}
+      {props.missingReportNudgeConfig && <MissingReportNudgeSettings t={t} face={props.missingReportNudgeConfig} />}
       {props.extraToolGrants && <ExtraToolGrantsSettings t={t} face={props.extraToolGrants} />}
       {props.workerConfig && <WorkerSettings t={t} face={props.workerConfig} />}
     </div>}
