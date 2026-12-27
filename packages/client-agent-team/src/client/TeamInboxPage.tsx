@@ -39,6 +39,7 @@ export function TeamInboxPage({ useWorkspaces, loadInbox, subscribeChanges, sele
   const recentRows = snapshot?.recentRows ?? []
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string>()
+  const [otherExpanded, setOtherExpanded] = useState(true)
   const loadedRef = useRef(false)
   const keptSlicesRef = useRef(new Map<WorkspaceId, InboxSlice>())
 
@@ -87,6 +88,8 @@ export function TeamInboxPage({ useWorkspaces, loadInbox, subscribeChanges, sele
     selectDiscussion(threadRef, row.item.projectRef, { workspaceId: row.workspaceId, anchor: 'unread' })
   }
 
+  const directRows = rows?.filter(row => row.item.directCount > 0) ?? []
+  const otherRows = rows?.filter(row => row.item.directCount === 0 && row.item.unreadCount > 0) ?? []
   const totalUnread = rows?.reduce((sum, row) => sum + row.item.unreadCount, 0) ?? 0
   const totalMentions = rows?.reduce((sum, row) => sum + row.item.directCount, 0) ?? 0
   const threadRowCount = rows?.filter(row => row.kind === 'thread').length ?? 0
@@ -135,13 +138,25 @@ export function TeamInboxPage({ useWorkspaces, loadInbox, subscribeChanges, sele
               </div>
             </div>
           : <>
-              {rows.length > 0 && <section className={inboxCss.section}>
-                <h2 className={inboxCss.sectionTitle}>{t('inboxSectionNeedsMe')}<span className={inboxCss.sectionCount}>{rows.length}</span></h2>
+              {directRows.length > 0 && <section className={inboxCss.section}>
+                <h2 className={inboxCss.sectionTitle}>{t('inboxSectionDirect')}<span className={inboxCss.sectionCount}>{directRows.length}</span></h2>
                 <div className={inboxCss.list}>
-                  {rows.map(renderRow)}
+                  {directRows.map(renderRow)}
                 </div>
-                {snapshot?.truncated && <p className={inboxCss.queueMore} role="status">{t('inboxQueueMore')}</p>}
               </section>}
+              {otherRows.length > 0 && <section className={inboxCss.section}>
+                <h2 className={inboxCss.sectionTitle}>
+                  <button type="button" className={inboxCss.sectionDisclosure} aria-expanded={otherExpanded} onClick={() => { setOtherExpanded(expanded => !expanded) }}>
+                    <span className={inboxCss.sectionArrow} aria-hidden="true">{otherExpanded ? '▾' : '▸'}</span>
+                    {t('inboxSectionOther')}
+                    <span className={inboxCss.sectionCount}>{otherRows.length}</span>
+                  </button>
+                </h2>
+                {otherExpanded && <div className={inboxCss.list}>
+                  {otherRows.map(renderRow)}
+                </div>}
+              </section>}
+              {snapshot?.truncated && <p className={inboxCss.queueMore} role="status">{t('inboxQueueMore')}</p>}
               {recentRows.length > 0 && <section className={inboxCss.section}>
                 <h2 className={inboxCss.sectionTitle}>{t('inboxSectionRecent')}<span className={inboxCss.sectionCount}>{recentRows.length}</span></h2>
                 <div className={inboxCss.list}>

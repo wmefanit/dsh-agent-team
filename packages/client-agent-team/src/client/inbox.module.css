@@ -163,8 +163,8 @@
   white-space: nowrap;
 }
 
-/* 「需要我」 is the queue, 「最近活跃」 the way back into work already read. The heading speaks in the page's caption voice (tertiary
-   ink, no rule, the rows' 8px inset) so it does not compete with the queue. */
+/* 「直接找你」 leads the queue, 「其他关注」 follows it and can be folded, 「最近看过」 is the way back into work already read.
+   The heading speaks in the page's caption voice (tertiary ink, no rule, the rows' 8px inset) so it does not compete with the queue. */
 .section {
   display: flex;
   flex-direction: column;
@@ -186,6 +186,28 @@
 .sectionCount {
   font-variant-numeric: tabular-nums;
   margin-left: 6px;
+}
+/* The secondary group's heading is its disclosure control: same caption voice as the other headings, with a quiet arrow
+   that tells the reader the group can fold without adding a second control to the page. */
+.sectionDisclosure {
+  align-items: baseline;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
+  gap: 2px;
+  padding: 0;
+  text-align: left;
+}
+.sectionDisclosure:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+.sectionArrow {
+  font-size: 10px;
+  line-height: 1;
 }
 
 /* The page shows the newest unread Threads up to the Host's cap; this line keeps a full page from reading as the whole queue. */

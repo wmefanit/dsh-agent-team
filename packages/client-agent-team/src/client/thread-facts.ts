@@ -25,12 +25,13 @@ export function minSequence(facts: readonly AgentTeamThreadFact[]): number | und
 /**
  * First unread Message that names the Human reader — where a discussion opens when the reader arrived from an unread
  * Inbox row. Flags come from the read that produced these facts, so this has to run before the acknowledgement clears
- * them. A body scan, not delivery, is the test: a Thread reaches its Human in every row.
+ * them. The Host marks both a body mention and a reply to one of the reader's Messages as a direct fact; the body scan
+ * keeps older Messages and renames working when a structured flag is unavailable.
  */
 export function firstUnreadMention(facts: readonly AgentTeamThreadReadFact[], humanName: string): AgentTeamMessageRef | undefined {
   for (const entry of facts) {
     if (entry.unread !== true || entry.fact.kind !== 'message') continue
-    if (!bodyMentionsHuman(entry.fact.message.body, humanName)) continue
+    if (!entry.direct && !bodyMentionsHuman(entry.fact.message.body, humanName)) continue
     return entry.fact.message.messageRef
   }
   return undefined

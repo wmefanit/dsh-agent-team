@@ -383,7 +383,7 @@ describe('Team Inbox surfaces', () => {
     expect(b.view.queryByText(/条直接通知/)).toBeNull()
   })
 
-  it('renders the unread queue and the recently-active tail as two sections, and a read row carries no count', async () => {
+  it('renders the direct queue and the recently-viewed tail as separate sections, and a read row carries no count', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
     const card = await b.view.findByRole('button', { name: '收件箱' })
     const rows = [
@@ -396,13 +396,13 @@ describe('Team Inbox surfaces', () => {
     b.seedInbox(rows)
     await waitForEntryUnread(card, 1)
     fireEvent.click(card)
-    expect(await b.view.findByText('需要我')).toBeTruthy()
-    expect(b.view.getByText('最近活跃')).toBeTruthy()
+    expect(await b.view.findByText('直接找你')).toBeTruthy()
+    expect(b.view.getByText('最近看过')).toBeTruthy()
     // Each heading carries its own section's count, so a reader never counts
     // rows to find out how much a section holds — and the capped tail says how
     // much of itself is on screen.
-    expect(b.view.getByText('需要我').textContent).toBe('需要我1')
-    expect(b.view.getByText('最近活跃').textContent).toBe('最近活跃1')
+    expect(b.view.getByText('直接找你').textContent).toBe('直接找你1')
+    expect(b.view.getByText('最近看过').textContent).toBe('最近看过1')
     const open = b.view.getByRole('button', { name: /#engineering/ })
     expect(capsuleOf(open)?.textContent).toBe('1')
     // Zero is the absence of a badge, not a badge reading zero — the rule the
@@ -416,6 +416,43 @@ describe('Team Inbox surfaces', () => {
     expect(b.view.getByText('1 条未读')).toBeTruthy()
   })
 
+  it('splits direct notifications from other unread rows and folds the secondary group', async () => {
+    const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
+    const card = await b.view.findByRole('button', { name: '收件箱' })
+    await b.changeSubscriptionsReady()
+    b.seedInbox([
+      inboxRow('w1', 'thread:direct', { previewText: 'direct row', directCount: 2, unreadCount: 3, newestSequence: 5 }),
+      inboxRow('w1', 'thread:other', { previewText: 'other row', directCount: 0, unreadCount: 2, newestSequence: 9 }),
+      inboxRow('w1', 'thread:recent', { previewText: 'recent row', directCount: 0, unreadCount: 0, newestSequence: 2 }),
+    ])
+    await waitForEntryUnread(card, 5)
+    fireEvent.click(card)
+    const directHeading = await b.view.findByText('直接找你')
+    const otherToggle = b.view.getByRole('button', { name: /其他关注/ })
+    const recentHeading = b.view.getByText('最近看过')
+    const directSection = directHeading.closest('section')!
+    const otherSection = otherToggle.closest('section')!
+    const recentSection = recentHeading.closest('section')!
+    // The three groups stay in the approved order, and a row belongs to exactly one of them.
+    const sections = [...b.view.container.querySelectorAll('section')]
+    expect(sections.indexOf(directSection)).toBeLessThan(sections.indexOf(otherSection))
+    expect(sections.indexOf(otherSection)).toBeLessThan(sections.indexOf(recentSection))
+    expect(within(directSection).getByRole('button', { name: /direct row/ })).toBeTruthy()
+    expect(within(directSection).queryByRole('button', { name: /other row/ })).toBeNull()
+    expect(within(otherSection).getByRole('button', { name: /other row/ })).toBeTruthy()
+    expect(within(otherSection).queryByRole('button', { name: /direct row/ })).toBeNull()
+    expect(within(recentSection).getByRole('button', { name: /recent row/ })).toBeTruthy()
+    // The secondary group can be folded and brought back without losing its rows.
+    expect(otherToggle.getAttribute('aria-expanded')).toBe('true')
+    fireEvent.click(otherToggle)
+    expect(otherToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(within(otherSection).queryByRole('button', { name: /other row/ })).toBeNull()
+    expect(within(directSection).getByRole('button', { name: /direct row/ })).toBeTruthy()
+    fireEvent.click(otherToggle)
+    expect(otherToggle.getAttribute('aria-expanded')).toBe('true')
+    expect(within(otherSection).getByRole('button', { name: /other row/ })).toBeTruthy()
+  })
+
   it('keeps the tail at five rows across Workspaces', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1' })
     fireEvent.click(await b.view.findByRole('button', { name: '收件箱' }))
@@ -426,7 +463,7 @@ describe('Team Inbox surfaces', () => {
     await b.changeSubscriptionsReady()
     b.seedInbox(rows)
     const section = await waitFor(() => {
-      const heading = b.view.getByText('最近活跃').closest('section')
+      const heading = b.view.getByText('最近看过').closest('section')
       expect(heading).toBeTruthy()
       return heading as HTMLElement
     })
@@ -509,7 +546,7 @@ describe('Team Inbox surfaces', () => {
    * discussion beside it, never the full Thread page. The Inbox names a Thread, never a Message, so the panel derives the
    * landing position itself — the first unread Message that names the Human, centred, with the boundary above it.
    */
-  it('opens a taskless discussion row beside its Project feed, centred on the first unread Message naming the Human', async () => {
+  it('opens a taskless discussion row beside its Project feed, centred on the first unread reply to the Human', async () => {
     const b = await runtimeWithTeam({ mode: 'team', workspaceId: 'w1', initialProjects: true, seedTaskless: true, seededMessages: [
       { body: '讨论起点', occurredAt: '2026-09-13T03:00:00.000Z' },
     ] })
@@ -517,9 +554,10 @@ describe('Team Inbox surfaces', () => {
     b.seedInbox([inboxRow('w1', 'thread:1', {
       // A discussion row carries no Task, which is exactly what routes it to the panel.
       task: undefined, taskNumber: undefined,
-      previewText: '@human 看这里', unreadCount: 2, directCount: 1,
+      previewText: '收到，这就改', unreadCount: 2, directCount: 1,
     })])
-    const addressed = { messageRef: 'message:addressed', projectRef: 'project:engineering', threadRef: 'thread:1', sender: 'member:iris', body: '@human 看这里', topLevel: false, sequence: 2, occurredAt: '2026-09-13T03:01:00.000Z' }
+    // A reply to the Human's Message carries a direct fact even though its body names nobody.
+    const addressed = { messageRef: 'message:addressed', projectRef: 'project:engineering', threadRef: 'thread:1', sender: 'member:iris', body: '收到，这就改', replyToMessageRef: 'message:human-parent', topLevel: false, sequence: 2, occurredAt: '2026-09-13T03:01:00.000Z' }
     const quiet = { ...addressed, messageRef: 'message:quiet', body: '普通进展', sequence: 3 }
     const baseRead = b.readThread.getMockImplementation()!
     let reads = 0
