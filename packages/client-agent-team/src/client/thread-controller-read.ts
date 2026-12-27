@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef } from 'react'
 import type { AgentTeamMemberId } from '@contexera/dsh-agent-team/types'
 import { mintRequestId } from './requests.ts'
 import { factKey, mergeFacts } from './thread-facts.ts'
+import type { ThreadFollowerObservation } from './thread-observation.ts'
 import type { TeamThreadControllerOptions } from './thread-controller.ts'
 import type {
   ThreadOpening,
@@ -111,10 +112,11 @@ export function useThreadReadPhase({
     }
   }
 
-  const applyFollowerObservation = useCallback((generation: ThreadOpening, sequence: number, followers: readonly AgentTeamMemberId[]): void => {
+  const applyFollowerObservation = useCallback((generation: ThreadOpening, sequence: number, followers: readonly AgentTeamMemberId[],
+    details?: ThreadFollowerObservation['details']): void => {
     if (activeGenerationRef.current !== generation || sequence < followerReadFloorRef.current || sequence <= followerAppliedSequenceRef.current) return
     followerAppliedSequenceRef.current = sequence
-    setFollowerObservation({ ids: new Set(followers), sequence })
+    setFollowerObservation({ ids: new Set(followers), ...(details === undefined ? {} : { details }), sequence })
   }, [])
 
   // Follower ranking is an enhancement, not a page fact: a failed observation
@@ -125,7 +127,7 @@ export function useThreadReadPhase({
     const sequence = ++followerReadSequenceRef.current
     try {
       const result = await threadObservations({ workspaceId, ...request })
-      if (result.ok) applyFollowerObservation(generation, sequence, result.value.followers)
+      if (result.ok) applyFollowerObservation(generation, sequence, result.value.followers, result.value.followerDetails)
     } catch {
     }
   }, [applyFollowerObservation, threadObservations, workspaceId, threadRef, taskRef])
@@ -185,7 +187,7 @@ export function useThreadReadPhase({
         // A rejected or refused history read must not take the only way back to older facts with it: pressing the affordance pages under its own error surface.
         setHistoryHasMore(true)
       }
-      if (observations !== undefined && observations.ok) applyFollowerObservation(generation, followerSequence, observations.value.followers)
+      if (observations !== undefined && observations.ok) applyFollowerObservation(generation, followerSequence, observations.value.followers, observations.value.followerDetails)
       setError(undefined)
       setLoading(false)
       await drainUnread()

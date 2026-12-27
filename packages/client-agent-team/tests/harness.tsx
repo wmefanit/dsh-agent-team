@@ -2,6 +2,7 @@ import { expect, onTestFinished, vi } from 'vitest'
 import { cleanup } from '@testing-library/react'
 import type { SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'
 import type {
+  AgentTeamFollowerReason,
   AgentTeamSubscriptionListEntry,
   AgentTeamSubscriptionLogEntry,
   AgentTeamTask,
@@ -48,6 +49,8 @@ export interface ClientTestBenchOptions {
   readonly seedsAsMainMessages?: boolean
   readonly seedTaskStatus?: AgentTeamTask['status']
   readonly seedFollowers?: readonly string[]
+  readonly seedFollowerReasons?: Readonly<Record<string, AgentTeamFollowerReason>>
+  readonly seedMainFollowers?: readonly string[]
   readonly humanProfile?: HumanProfileSeed
   readonly humanProfileFailure?: string
   readonly mainStreamEntries?: readonly MainStreamSeedEntry[]
@@ -121,6 +124,8 @@ export async function createClientBench(options?: ClientTestBenchOptions) {
       seededWorkerStates: options?.seededWorkerStates,
       remainingUnreadCounts: options?.remainingUnreadCounts,
       seedFollowers: options?.seedFollowers,
+      seedFollowerReasons: options?.seedFollowerReasons,
+      seedMainFollowers: options?.seedMainFollowers,
       getProjects: projectsAndMembers.getProjects,
       getMemberships: projectsAndMembers.getMemberships,
       getOwners: projectsAndMembers.getOwners,

@@ -28,6 +28,8 @@ import { TeamTaskEarlyAcceptDialog, TeamTaskTransferDialog } from './TeamTaskDia
 import type { TeamAvatarHuman } from './TeamAvatarStack.tsx'
 import { daySeparatorLabel, localDateKey } from './team-separators.ts'
 import { useTaskTransfer, useThreadFollow } from './thread-actions.ts'
+import { TeamFollowerControl } from './TeamFollowerControl.tsx'
+import { mintRequestId } from './requests.ts'
 import { useTeamThreadController } from './thread-controller.ts'
 import { cachedResolvedMessageRef, useResolvedMessageRefVersion } from './refs.ts'
 import { factKey, firstUnreadMention, mergeFacts, messageFact, stableMentionNames, type ThreadFactKey } from './thread-facts.ts'
@@ -420,6 +422,11 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
     projectView?.humanMemberId,
     invalidateFollowerReads,
   )
+  const removeFollower = async (memberId: AgentTeamMemberId): Promise<void> => {
+    const result = await changeAttention({ requestId: mintRequestId(), workspaceId, ...threadRequest, action: 'unfollow', targetMemberId: memberId })
+    if (!result.ok) throw new Error(result.error.message)
+    invalidateFollowerReads()
+  }
   const transfer = useTaskTransfer(transferTask, {
     workspaceId,
     taskRef: task?.taskRef as AgentTeamTaskRef,
@@ -506,6 +513,16 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
               t={t} />}
           </div>
           {taskTitle !== undefined && taskTitle !== '' && <p className={threadCss.taskTitle} title={taskTitle}>{taskTitle}</p>}
+          {thread !== undefined && <div className={threadCss.followerSeat}>
+            <TeamFollowerControl
+              followers={[...followerIds]}
+              details={followerObservation.details}
+              humanMemberId={projectView?.humanMemberId}
+              memberName={memberName}
+              onRemove={removeFollower}
+              t={t}
+            />
+          </div>}
         </div>
         {thread !== undefined && <div className={css.headerActions} data-team-action-band>
           <div className={css.actionGroup} data-team-action-group="thread">

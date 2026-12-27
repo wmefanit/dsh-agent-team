@@ -26,6 +26,8 @@ import { chunkTimeline, placeCards, type TimelineNode } from './team-separators.
 import { cachedResolvedMessageRef, useResolvedMessageRefVersion } from './refs.ts'
 import { hostTaskRefLookup, hostThreadRefLookup, jumpToTaskThread, jumpToThread, resolvedThreadDestination, rosterAccountableOwner, type ResolvedMemberRef } from './refs.ts'
 import { useThreadFollow } from './thread-actions.ts'
+import { TeamFollowerControl } from './TeamFollowerControl.tsx'
+import { mintRequestId } from './requests.ts'
 import { useTeamThreadController } from './thread-controller.ts'
 import projectCss from './project.module.css'
 import css from './conversation.module.css'
@@ -111,7 +113,7 @@ export function TeamProjectPanel({ surface, workspaceId, projectRef, threadRef, 
     projection, task, thread, workerStates,
     currentFacts, readFacts, olderFacts, taskCards, followerObservation, historyHasMore, loading, error, pending, pendingAction, autoReadExhausted,
     replyTarget, replyTo, pendingFiles, draftKey, flashedMessage, timelineRef,
-    readCurrent, loadOlder, retryAutoRead, onTimelineScroll, setReplyTarget, setPendingFiles, sendReply, commit,
+    readCurrent, loadOlder, retryAutoRead, invalidateFollowerReads, onTimelineScroll, setReplyTarget, setPendingFiles, sendReply, commit,
   } = controller
   const followerIds = followerObservation.ids
 
@@ -257,7 +259,12 @@ export function TeamProjectPanel({ surface, workspaceId, projectRef, threadRef, 
   // current observation and recovers from a failed write exactly like the other face. The
   // follower set the Host projects is every Member's Attention, so the control is told which
   // id is the Human's — another Member's follow must not read as the Human's own.
-  const follow = useThreadFollow(changeAttention, threadObservations, { workspaceId, threadRef }, undefined, humanMemberId)
+  const follow = useThreadFollow(changeAttention, threadObservations, { workspaceId, threadRef }, followerObservation, humanMemberId, invalidateFollowerReads)
+  const removeFollower = async (memberId: AgentTeamMemberId): Promise<void> => {
+    const result = await changeAttention({ requestId: mintRequestId(), workspaceId, threadRef, action: 'unfollow', targetMemberId: memberId })
+    if (!result.ok) throw new Error(result.error.message)
+    invalidateFollowerReads()
+  }
 
   // The panel's only Task action; the promotion walks the reader into the Task's own Thread.
   const convertToTask = async (): Promise<void> => {
@@ -284,6 +291,14 @@ export function TeamProjectPanel({ surface, workspaceId, projectRef, threadRef, 
     <TeamPanelHandle surface={surface} label={t('panelResize')} />
     <div className={projectCss.panelHead}>
       <span className={projectCss.panelTitle} title={title}>{title}</span>
+      {thread !== undefined && <TeamFollowerControl
+        followers={[...followerIds]}
+        details={followerObservation.details}
+        humanMemberId={humanMemberId}
+        memberName={memberName}
+        onRemove={removeFollower}
+        t={t}
+      />}
       {/* The same control the Thread page's band carries, in the head's own room: the visible verb is the
           short one and the accessible name keeps the full phrase — and, while the write runs, the long
           pending phrase, so the panel announces progress the shortened visible word cannot. */}

@@ -16,6 +16,15 @@ import type {
 } from "./entities.ts"
 import type { AgentTeamInboxActor } from "./collaboration-requests.ts"
 
+/** Why a Member currently follows one Thread or Project Main stream, in the order the Client labels it. */
+export type AgentTeamFollowerReason = 'project-owner' | 'self' | 'claim'
+
+/** One current follower with the reason the Host derived from the Project's present responsibility and Claims. */
+export interface AgentTeamFollower {
+  readonly memberId: AgentTeamMemberId
+  readonly reason: AgentTeamFollowerReason
+}
+
 /** Human-only observation of a durable personal Attention change. */
 export interface AgentTeamThreadAttentionObservation {
   readonly sequence: number
@@ -37,6 +46,8 @@ export interface AgentTeamThreadObservations {
   readonly items: readonly AgentTeamThreadAttentionObservation[]
   /** Members whose Attention currently follows the Thread — the state the replayed observations lead to. */
   readonly followers: readonly AgentTeamMemberId[]
+  /** Why each current follower is on the list; absent only from older Host answers. */
+  readonly followerDetails?: readonly AgentTeamFollower[]
   /** Older observations than `items` exist. The follower set is always complete. */
   readonly hasMore: boolean
 }
@@ -145,6 +156,8 @@ export interface AgentTeamView {
   readonly projects: readonly AgentTeamProject[]
   /** Present for the Agent address book; never used to authorize the content catalog above. */
   readonly directory?: AgentTeamWorkspaceDirectory
+  /** Human-only current followers of the requested Project's Main stream, with their reasons. */
+  readonly mainFollowers?: readonly AgentTeamFollower[]
   readonly members: readonly AgentTeamProjectMembership[]
   /** Agent owners of the listed Projects with the responsibility each answers for; the Human owns every Project and is not listed. */
   readonly owners: readonly AgentTeamProjectOwner[]

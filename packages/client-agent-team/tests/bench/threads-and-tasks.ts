@@ -1,5 +1,6 @@
 import { vi } from 'vitest'
 import type {
+  AgentTeamFollowerReason,
   AgentTeamReplyRequest,
   AgentTeamTask,
   AgentTeamWorkerStateView,
@@ -103,6 +104,8 @@ export function createThreadsAndTasksDouble(deps: {
   seededWorkerStates?: readonly AgentTeamWorkerStateView[] | undefined
   remainingUnreadCounts?: readonly number[] | undefined
   seedFollowers?: readonly string[] | undefined
+  seedFollowerReasons?: Readonly<Record<string, AgentTeamFollowerReason>> | undefined
+  seedMainFollowers?: readonly string[] | undefined
   getProjects: () => Array<Record<string, unknown>>
   getMemberships: () => Array<Record<string, unknown>>
   getOwners: () => Array<{ projectRef: string; memberId: string }>
@@ -115,7 +118,10 @@ export function createThreadsAndTasksDouble(deps: {
   const viewClaims: Array<Record<string, unknown>> = []
   let viewActivities: Array<Record<string, unknown>> = [...(deps.seededWorkerActivities ?? [])]
 
-  const viewProjects = vi.fn(async (request: { threadRef?: string; topLevelOnly?: boolean }) => ({
+  const followerReasonOf = (memberId: string): AgentTeamFollowerReason => deps.seedFollowerReasons?.[memberId]
+    ?? (memberId === 'member:human' ? 'project-owner' : 'self')
+  const mainFollowers = [...(deps.seedMainFollowers ?? ['member:human'])]
+  const viewProjects = vi.fn(async (request: { projectRef?: string; threadRef?: string; topLevelOnly?: boolean }) => ({
     ok: true,
     value: {
       humanMemberId: 'member:human',
@@ -123,6 +129,7 @@ export function createThreadsAndTasksDouble(deps: {
       members: deps.getMemberships(),
       owners: deps.getOwners(),
       rulesVersion: 2,
+      ...(request.projectRef === undefined ? {} : { mainFollowers: mainFollowers.map(memberId => ({ memberId, reason: followerReasonOf(memberId) })) }),
       tasks: viewItems.flatMap(item => item.task === undefined ? [] : [item.task]),
       threads: viewItems.length === 0 ? [] : [viewItems[0]!.thread],
       taskNumbers: viewItems.flatMap(item => item.task === undefined || item.taskNumber === undefined ? [] : [{ taskRef: (item.task as { taskRef: string }).taskRef, taskNumber: item.taskNumber }]),
@@ -198,20 +205,22 @@ export function createThreadsAndTasksDouble(deps: {
   const failAttention = (message?: string): void => { attentionFailure = message }
   const attentionByRequest = new Map<string, { readonly receipt: {}; readonly thread: { revision: number }; readonly attention?: unknown }>()
 
-  const changeAttention = vi.fn(async (request: { requestId: string; workspaceId: string; threadRef?: string; taskRef?: string; action: 'follow' | 'unfollow' }) => {
+  const changeAttention = vi.fn(async (request: { requestId: string; workspaceId: string; threadRef?: string; taskRef?: string; projectRef?: string; action: 'follow' | 'unfollow'; targetMemberId?: string }) => {
     if (attentionFailure !== undefined) return { ok: false as const, error: { message: attentionFailure } }
     const replayed = attentionByRequest.get(request.requestId)
     if (replayed !== undefined) return { ok: true as const, value: replayed }
-    const followed = threadFollowers.includes('member:human')
-    if (request.action === 'follow' && !followed) threadFollowers.push('member:human')
-    if (request.action === 'unfollow' && followed) threadFollowers.splice(0, threadFollowers.length, ...threadFollowers.filter(id => id !== 'member:human'))
+    const target = request.targetMemberId ?? 'member:human'
+    const followers = request.projectRef === undefined ? threadFollowers : mainFollowers
+    const followed = followers.includes(target)
+    if (request.action === 'follow' && !followed) followers.push(target)
+    if (request.action === 'unfollow' && followed) followers.splice(0, followers.length, ...followers.filter(id => id !== target))
     const topThread = viewItems[0]?.thread as { revision?: number } | undefined
     const thread = { ...(topThread as object), revision: topThread?.revision ?? 0 }
     deps.wakeAll()
     const committed = {
       receipt: {},
       thread,
-      ...(request.action === 'follow' ? { attention: { threadRef: request.threadRef, taskRef: request.taskRef, memberId: 'member:human', action: 'follow' } } : {}),
+      ...(request.action === 'follow' ? { attention: { threadRef: request.threadRef, taskRef: request.taskRef, memberId: target, action: 'follow' } } : {}),
     }
     attentionByRequest.set(request.requestId, committed)
     return { ok: true as const, value: committed }
@@ -302,10 +311,11 @@ export function createThreadsAndTasksDouble(deps: {
     }
   })
 
-  const threadObservations = vi.fn(async ({ taskRef, threadRef }: { taskRef?: string; threadRef?: string }) => {
+  const threadObservations = vi.fn(async ({ taskRef, threadRef }: { taskRef?: string; threadRef?: string }): Promise<{ ok: true; value: { items: never[]; followers: string[]; followerDetails?: { memberId: string; reason: AgentTeamFollowerReason }[] } }> => {
     void taskRef
     void threadRef
-    return { ok: true as const, value: { items: [], followers: threadFollowers } }
+    return { ok: true as const, value: { items: [], followers: threadFollowers,
+      followerDetails: threadFollowers.map(memberId => ({ memberId, reason: followerReasonOf(memberId) })) } }
   })
 
   const resolveTaskRefs = vi.fn(async (request: { workspaceId: string; taskRefs: readonly string[] }) => {
