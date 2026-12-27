@@ -69,6 +69,11 @@
   outline-offset: 2px;
 }
 
+/* The count rides the tab label without changing the tab's accessible name. */
+.tabCount {
+  margin-left: 4px;
+}
+
 /* The same facts re-sorted by state; it borrows the timeline's scroll seat and is the one place that may outgrow the 880px
    reading column, since four status columns are a scanning surface. */
 .board {

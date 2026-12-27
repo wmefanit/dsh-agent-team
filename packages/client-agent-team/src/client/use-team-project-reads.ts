@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { AgentTeamClientMemberStatus, AgentTeamInbox, AgentTeamProjectRef, AgentTeamSubscriptionListEntry,
+import type { AgentTeamClientMemberStatus, AgentTeamInbox, AgentTeamMainThreadCard, AgentTeamProjectRef, AgentTeamSubscriptionListEntry,
   AgentTeamTaskBoard, AgentTeamThreadRef, AgentTeamView,
 } from '@contexera/dsh-agent-team/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
@@ -8,11 +8,13 @@ import type { TeamConversationProps } from './slots.ts'
 
 const FINISHED_PAGE = 5
 const EXPANDED_FINISHED_LIMIT = 100
+const DISCUSSIONS_PAGE_SIZE = 100
 
-type ProjectReads = Pick<TeamConversationProps, 'loadProjects' | 'loadTaskBoard' | 'loadSubscriptions' | 'subscribeChanges' | 'loadMembers' | 'loadInbox'> & {
+type ProjectReads = Pick<TeamConversationProps, 'loadProjects' | 'loadTaskBoard' | 'loadSubscriptions' | 'subscribeChanges' | 'loadMembers' | 'loadInbox' | 'mainStreamHistory'> & {
   readonly workspaceId: WorkspaceId
   readonly projectRef: AgentTeamProjectRef
   readonly subscriptionsActive?: boolean
+  readonly discussionsActive?: boolean
 }
 
 /** Fresh window is authoritative for every Message it covers; older loaded Messages are retained. */
@@ -39,7 +41,7 @@ function applyInboxRead(
   return new Map(result.value.items.filter(item => item.unreadCount > 0).map(item => [item.thread.threadRef, item.unreadCount]))
 }
 
-export function useTeamProjectReads({ workspaceId, projectRef, subscriptionsActive = false, loadProjects, loadTaskBoard, loadSubscriptions, subscribeChanges, loadMembers, loadInbox }: ProjectReads) {
+export function useTeamProjectReads({ workspaceId, projectRef, subscriptionsActive = false, discussionsActive = false, loadProjects, loadTaskBoard, loadSubscriptions, subscribeChanges, loadMembers, loadInbox, mainStreamHistory }: ProjectReads) {
   const [view, setView] = useState<AgentTeamView>()
   const [taskBoard, setTaskBoard] = useState<AgentTeamTaskBoard>()
   const [members, setMembers] = useState<readonly AgentTeamClientMemberStatus[]>([])
@@ -57,10 +59,17 @@ export function useTeamProjectReads({ workspaceId, projectRef, subscriptionsActi
   const hasLoadedSubscriptions = useRef(false)
   const subscriptionsActiveRef = useRef(subscriptionsActive)
   subscriptionsActiveRef.current = subscriptionsActive
+  const [discussions, setDiscussions] = useState<readonly AgentTeamMainThreadCard[]>()
+  const [discussionsLoading, setDiscussionsLoading] = useState(true)
+  const [discussionsError, setDiscussionsError] = useState<string>()
+  const discussionsActiveRef = useRef(discussionsActive)
+  discussionsActiveRef.current = discussionsActive
+  const hasLoadedDiscussions = useRef(false)
   const mountedRef = useRef(false)
   const hasLoadedProject = useRef(false)
   const refreshSequenceRef = useRef(0)
   const subscriptionSequenceRef = useRef(0)
+  const discussionSequenceRef = useRef(0)
 
   const handlePanelRead = useCallback((read: AgentTeamThreadRef): void => {
     setUnreadByThread(current => {
@@ -113,6 +122,47 @@ export function useTeamProjectReads({ workspaceId, projectRef, subscriptionsActi
     }
   }
 
+  // The Main stream's thread cards are the Project's current Thread state: a taskless card is a discussion, and a
+  // promoted Thread keeps its card with `task` set, so the same projection answers both without a second read model.
+  const refreshDiscussions = async (clearError = false): Promise<void> => {
+    if (!mountedRef.current) return
+    const sequence = discussionSequenceRef.current + 1
+    discussionSequenceRef.current = sequence
+    if (!hasLoadedDiscussions.current) setDiscussionsLoading(true)
+    if (clearError) setDiscussionsError(undefined)
+    try {
+      const cards = new Map<AgentTeamThreadRef, AgentTeamMainThreadCard>()
+      let beforeSequence: number | undefined
+      for (;;) {
+        const result = await mainStreamHistory({
+          workspaceId, projectRef, limit: DISCUSSIONS_PAGE_SIZE,
+          ...(beforeSequence === undefined ? {} : { beforeSequence }),
+        })
+        if (!mountedRef.current || sequence !== discussionSequenceRef.current) return
+        if (!result.ok) { setDiscussionsError(result.error.message); return }
+        for (const entry of result.value.entries) {
+          if (entry.kind !== 'thread-card' || entry.card.task !== undefined) continue
+          const known = cards.get(entry.card.threadRef)
+          if (known === undefined || entry.card.newestSequence > known.newestSequence) cards.set(entry.card.threadRef, entry.card)
+        }
+        if (!result.value.hasMore) break
+        // A cursor that does not move backwards would replay the same page forever.
+        const next = result.value.cursor
+        if (next < 1 || (beforeSequence !== undefined && next >= beforeSequence)) break
+        beforeSequence = next
+      }
+      setDiscussions([...cards.values()].sort((left, right) => right.newestSequence - left.newestSequence))
+      setDiscussionsError(undefined)
+      hasLoadedDiscussions.current = true
+    } catch (cause) {
+      if (mountedRef.current && sequence === discussionSequenceRef.current) {
+        setDiscussionsError(cause instanceof Error ? cause.message : String(cause))
+      }
+    } finally {
+      if (mountedRef.current && sequence === discussionSequenceRef.current) setDiscussionsLoading(false)
+    }
+  }
+
   const refresh = async (clearError = false) => {
     if (!mountedRef.current) return false
     const sequence = refreshSequenceRef.current + 1
@@ -122,7 +172,7 @@ export function useTeamProjectReads({ workspaceId, projectRef, subscriptionsActi
     if (clearError) setLoadError(undefined)
     try {
       const [loaded, loadedTaskBoard, loadedMembers, loadedInbox] = await Promise.all([
-        loadProjects({ workspaceId, projectRef, direction: 'before', topLevelOnly: true, includeActivities: false, limit: 20 }),
+        loadProjects({ workspaceId, projectRef, direction: 'before', topLevelOnly: true, includeActivities: false, includeCatalog: true, limit: 20 }),
         loadTaskBoard({ workspaceId, projectRef, finishedLimit }),
         loadMembers({ workspaceId }),
         // The Host Inbox is the authority for unread; never re-derive it from message mentions.
@@ -179,14 +229,21 @@ export function useTeamProjectReads({ workspaceId, projectRef, subscriptionsActi
     setSubscriptionsLoading(true)
     hasLoadedSubscriptions.current = false
     subscriptionSequenceRef.current = 0
+    setDiscussions(undefined)
+    setDiscussionsError(undefined)
+    setDiscussionsLoading(true)
+    hasLoadedDiscussions.current = false
+    discussionSequenceRef.current = 0
     void refresh()
     if (subscriptionsActiveRef.current) void refreshSubscriptions()
+    if (discussionsActiveRef.current) void refreshDiscussions()
     const disposers = [
       subscribeChanges({ kind: 'project', projectRef }, update => {
         if (!mountedRef.current) return
         if (update.type === 'failed') { setLoadError(update.message); return }
         void refresh()
         if (subscriptionsActiveRef.current) void refreshSubscriptions()
+        if (discussionsActiveRef.current) void refreshDiscussions()
       }),
       subscribeChanges({ kind: 'workspace', workspaceId }, update => { onMemberChange(update) }),
       subscribeChanges({ kind: 'presence', workspaceId }, update => { onMemberChange(update) }),
@@ -194,6 +251,7 @@ export function useTeamProjectReads({ workspaceId, projectRef, subscriptionsActi
     return () => {
       mountedRef.current = false
       refreshSequenceRef.current += 1
+      discussionSequenceRef.current += 1
       for (const dispose of disposers) dispose()
     }
   }, [workspaceId, projectRef])
@@ -203,5 +261,6 @@ export function useTeamProjectReads({ workspaceId, projectRef, subscriptionsActi
     taskBoard, expandingFinished, expandFinished,
     finishedHasMore: taskBoard?.finishedTruncated === true && finishedLimit < EXPANDED_FINISHED_LIMIT,
     subscriptions, subscriptionsLoading, subscriptionsError, refreshSubscriptions,
+    discussions, discussionsLoading, discussionsError, refreshDiscussions,
   }
 }

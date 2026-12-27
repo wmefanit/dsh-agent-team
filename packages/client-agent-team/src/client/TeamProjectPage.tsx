@@ -6,7 +6,9 @@ import type { TeamConversationProps } from './slots.ts'
 import type { TeamDiscussionAnchor } from './navigation.ts'
 import type { TeamDraftStore } from './drafts.ts'
 import { TeamMainStream } from './TeamMainStream.tsx'
+import { TeamDiscussionsTab } from './TeamDiscussionsTab.tsx'
 import { TeamSubscriptionsTab } from './TeamSubscriptionsTab.tsx'
+import { TeamCountBadge } from './TeamCountBadge.tsx'
 import { TeamProjectPanel } from './TeamProjectPanel.tsx'
 import { resolvePanelWidth, readPanelWidthPreference } from './panel-width.ts'
 import type { TeamAvatarHuman } from './TeamAvatarStack.tsx'
@@ -64,26 +66,29 @@ interface TeamProjectPageProps {
 }
 
 export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvatarUrl, loadProjects, loadTaskBoard, loadSubscriptions, loadSubscriptionLogs, pauseSubscription, resumeSubscription, deleteSubscription, subscribeChanges, loadMembers, loadInbox, drafts, putAttachment, getAttachment, openAttachment, loadAttachmentApplications, postMainMessage, startThread, readMainStream, mainStreamHistory, readThread, loadThreadHistory, threadObservations, reply, promoteThread, changeAttention, selectThread, selectDiscussion, closeDiscussion, selectProject, discussionRef, discussionAnchor, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, openMemberSession, t }: TeamProjectPageProps) {
-  const [tab, setTab] = useState<'main' | 'board' | 'subscriptions'>('main')
+  const [tab, setTab] = useState<'main' | 'discussions' | 'board' | 'subscriptions'>('main')
   const {
     view, members, unreadByThread, loadError, loading, refresh, handlePanelRead,
     taskBoard, expandingFinished, expandFinished, finishedHasMore,
     subscriptions, subscriptionsLoading, subscriptionsError, refreshSubscriptions,
+    discussions, discussionsLoading, discussionsError, refreshDiscussions,
   } = useTeamProjectReads({
-    workspaceId, projectRef, subscriptionsActive: tab === 'subscriptions',
-    loadProjects, loadTaskBoard, loadSubscriptions, subscribeChanges, loadMembers, loadInbox,
+    workspaceId, projectRef, subscriptionsActive: tab === 'subscriptions', discussionsActive: tab === 'discussions',
+    loadProjects, loadTaskBoard, loadSubscriptions, subscribeChanges, loadMembers, loadInbox, mainStreamHistory,
   })
   // The surface owns the panel-width variable; a drag writes it there so this page never re-renders.
   const [panelSurface, setPanelSurface] = useState<HTMLElement | null>(null)
   const tabIdPrefix = useId()
   const mainTabRef = useRef<HTMLButtonElement>(null)
+  const discussionsTabRef = useRef<HTMLButtonElement>(null)
   const boardTabRef = useRef<HTMLButtonElement>(null)
   const subscriptionsTabRef = useRef<HTMLButtonElement>(null)
   const boardPanelRef = useRef<HTMLElement>(null)
   // Enter and Space need no branch: the button's own activation fires click.
   const onTabKeyDown = (event: React.KeyboardEvent<HTMLElement>): void => {
-    const order: readonly { readonly value: 'main' | 'board' | 'subscriptions'; readonly ref: React.RefObject<HTMLButtonElement | null> }[] = [
+    const order: readonly { readonly value: 'main' | 'discussions' | 'board' | 'subscriptions'; readonly ref: React.RefObject<HTMLButtonElement | null> }[] = [
       { value: 'main', ref: mainTabRef },
+      { value: 'discussions', ref: discussionsTabRef },
       { value: 'board', ref: boardTabRef },
       { value: 'subscriptions', ref: subscriptionsTabRef },
     ]
@@ -211,10 +216,15 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
     [view, projectRef],
   )
 
+  // A discussion is a Thread without a Task: the Project's whole Thread catalog answers the count, so the tab does
+  // not need the feed's bounded Message window or a Main stream read to know it.
+  const discussionCount = useMemo(() => (view?.threads ?? []).filter(thread => thread.taskRef === undefined).length, [view])
+
   useEffect(() => { setTab('main') }, [workspaceId, projectRef])
 
   useEffect(() => {
     if (tab === 'subscriptions') void refreshSubscriptions()
+    if (tab === 'discussions') void refreshDiscussions()
   }, [tab])
 
   return <main className={css.surface} data-team-project={projectRef} ref={setPanelSurface}>
@@ -229,10 +239,26 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
       </header>
       <nav className={projectCss.tabs} role="tablist" aria-label={project === undefined ? '# …' : `# ${project.name}`} onKeyDown={onTabKeyDown}>
         <button ref={mainTabRef} id={`${tabIdPrefix}-main`} type="button" role="tab" aria-selected={tab === 'main'} aria-controls={`${tabIdPrefix}-main-panel`} tabIndex={tab === 'main' ? 0 : -1} className={projectCss.tab} onClick={() => { setTab('main') }}>{t('projectTabMain')}</button>
+        <button ref={discussionsTabRef} id={`${tabIdPrefix}-discussions`} type="button" role="tab" aria-selected={tab === 'discussions'} aria-controls={`${tabIdPrefix}-discussions-panel`} tabIndex={tab === 'discussions' ? 0 : -1} className={projectCss.tab} onClick={() => { setTab('discussions') }}>{t('projectTabDiscussions')}<TeamCountBadge count={discussionCount} className={projectCss.tabCount} /></button>
         <button ref={boardTabRef} id={`${tabIdPrefix}-board`} type="button" role="tab" aria-selected={tab === 'board'} aria-controls={`${tabIdPrefix}-board-panel`} tabIndex={tab === 'board' ? 0 : -1} className={projectCss.tab} onClick={() => { setTab('board') }}>{t('projectTabBoard')}</button>
         <button ref={subscriptionsTabRef} id={`${tabIdPrefix}-subscriptions`} type="button" role="tab" aria-selected={tab === 'subscriptions'} aria-controls={`${tabIdPrefix}-subscriptions-panel`} tabIndex={tab === 'subscriptions' ? 0 : -1} className={projectCss.tab} onClick={() => { setTab('subscriptions') }}>{t('projectTabSubscriptions')}</button>
       </nav>
     </div>
+
+    {tab === 'discussions' && <TeamDiscussionsTab
+      discussions={discussions}
+      loading={discussionsLoading}
+      error={discussionsError}
+      onRetry={() => { void refreshDiscussions(true) }}
+      unreadByThread={unreadByThread}
+      human={humanIdentity}
+      humanMemberId={humanMemberId}
+      memberOf={memberOf}
+      onOpen={threadRef => { setTab('main'); selectDiscussion(threadRef, projectRef) }}
+      panelId={`${tabIdPrefix}-discussions-panel`}
+      labelledBy={`${tabIdPrefix}-discussions`}
+      t={t}
+    />}
 
     {tab === 'board' && <TeamProjectBoard
       board={taskBoard}

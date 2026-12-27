@@ -3,6 +3,7 @@ import type {
   AgentTeamFollowerReason,
   AgentTeamReplyRequest,
   AgentTeamTask,
+  AgentTeamThread,
   AgentTeamWorkerStateView,
 } from '@contexera/dsh-agent-team/types'
 import type { MainStreamSeedEntry } from './inbox-and-stream.ts'
@@ -131,7 +132,7 @@ export function createThreadsAndTasksDouble(deps: {
       rulesVersion: 2,
       ...(request.projectRef === undefined ? {} : { mainFollowers: mainFollowers.map(memberId => ({ memberId, reason: followerReasonOf(memberId) })) }),
       tasks: viewItems.flatMap(item => item.task === undefined ? [] : [item.task]),
-      threads: viewItems.length === 0 ? [] : [viewItems[0]!.thread],
+      threads: [...new Map(viewItems.map(item => { const thread = item.thread as AgentTeamThread; return [thread.threadRef, thread] as const })).values()],
       taskNumbers: viewItems.flatMap(item => item.task === undefined || item.taskNumber === undefined ? [] : [{ taskRef: (item.task as { taskRef: string }).taskRef, taskNumber: item.taskNumber }]),
       items: request.threadRef !== undefined || !request.topLevelOnly ? viewItems : viewItems.filter(item => (item.message as { topLevel?: boolean }).topLevel),
       claims: viewClaims,
