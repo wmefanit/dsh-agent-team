@@ -57,7 +57,7 @@ import { AGENT_TEAM_PLUGIN_ID, isAgentTeamContextSource, isAgentTeamSource } fro
 import { surfaceVisibilityProbe, teamMessageSurface, visibleTeamSurface, isFactOnSurface, isMainEntryOnSurface } from './surface-visibility.ts'
 export { teamMessageSurface, visibleTeamSurface, missingMessageRange } from './surface-visibility.ts'
 export { activityFact, activityText, type ActivityFact } from './activity-facts.ts'
-import { carriedInputOf, createTeamContextProjectionDefinition, foldTeamContextProjection, isAcceptanceNotice, TEAM_INBOX_NOTICE_SUMMARY, TEAM_RECOVERY_NOTICE_SUMMARY, type TeamContextProjectionState } from './context-projection.ts'
+import { carriedInputOf, createTeamContextProjectionDefinition, foldTeamContextProjection, isAcceptanceNotice, TEAM_INBOX_NOTICE_SUMMARY, TEAM_RECOVERY_NOTICE_SUMMARY, TEAM_STAFFING_NOTICE_SUMMARY, type TeamContextProjectionState } from './context-projection.ts'
 import { AGENT_TEAM_HUMAN_MEMBER_ID, AgentTeamLedger, agentTeamHostActor, agentTeamHumanActor, type AgentTeamLedgerResult, type AgentTeamThreadReadOutcome } from './ledger.ts'
 import { deepCopyCapabilities, MemberRuntime, type TurnBoundary } from './member-runtime.ts'
 import { initializeMemberPrivateMemory, localMemberMemoryDirectory, memberMemoryDirectoryPath } from './private-assets.ts'
@@ -1008,11 +1008,23 @@ export default class AgentTeam extends TypertRemoteService {
           const member = this.requireLedger().getMember(memberId)
           if (member === undefined) return
           this.memberRuntime.toolPolicy.reapplyMemberToolPolicy(member, this.workerEnabled(), this.extraToolGrants(), enabled)
+          this.injectDelegatedStaffingNotice(handle.agent, enabled)
         } catch (error: unknown) {
           this.ctx.logger.warn(`agent-team: failed to apply delegated staffing grant update to member '${this.memberLabel(memberId)}': ${error instanceof Error ? error.message : String(error)}`)
         }
       })()
     }
+  }
+
+  /** Tell the Member about a live delegated-staffing grant change without touching the cached system prompt. */
+  private injectDelegatedStaffingNotice(agent: Agent, enabled: boolean): void {
+    const text = enabled
+      ? 'team_staffing 已可用：在授权工作区内建成员/拉成员入区/设项目 owner；参数见工具定义。'
+      : 'team_staffing 已撤销：不要再调用该工具。'
+    agent.inject(createUserMessage({
+      content: [{ type: 'text', text }],
+      source: { kind: AGENT_TEAM_PLUGIN_ID, form: 'notice', summary: TEAM_STAFFING_NOTICE_SUMMARY },
+    }))
   }
 
   /**
@@ -4756,6 +4768,7 @@ export default class AgentTeam extends TypertRemoteService {
       return false
     }
     this.handles.set(member.memberId, created)
+    this.delegatedStaffingExposure.set(member.memberId, this.delegatedStaffingEnabledFor(member.memberId))
     this.sessionOwnershipBlocked.delete(member.memberId)
     this.memberIdle.status(member.memberId, created.agent.status, Date.now())
     for (const slot of ACTIVATION_SUCCESS_FAILURE_SLOTS) this.clearMemberFailure(member.memberId, slot)

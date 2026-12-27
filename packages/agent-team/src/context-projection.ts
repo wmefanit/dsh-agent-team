@@ -20,6 +20,8 @@ export const TEAM_RECOVERY_NOTICE_SUMMARY = 'Recovery: continue your interrupted
 
 export const TEAM_ACCEPTANCE_NOTICE_SUMMARY = 'Task accepted: record what is durable.'
 
+export const TEAM_STAFFING_NOTICE_SUMMARY = 'Team delegated staffing capability changed.'
+
 export function isAcceptanceNotice(message: UserMessage): boolean {
   const source = message.source
   return isAgentTeamSource(source) && source.form === 'notice' && source.summary === TEAM_ACCEPTANCE_NOTICE_SUMMARY
@@ -229,7 +231,8 @@ function isWakeSwapInput(message: UserMessage): boolean {
   return !(isAgentTeamSource(source) && source.form === 'notice'
     && (source.summary === TEAM_INBOX_NOTICE_SUMMARY
       || source.summary === TEAM_RECOVERY_NOTICE_SUMMARY
-      || source.summary === TEAM_ACCEPTANCE_NOTICE_SUMMARY))
+      || source.summary === TEAM_ACCEPTANCE_NOTICE_SUMMARY
+      || source.summary === TEAM_STAFFING_NOTICE_SUMMARY))
 }
 
 function applyInboxSpliced(state: TeamContextProjectionState, inserted: readonly UserMessage[], afterWakeBoundary: boolean): TeamContextProjectionState {
