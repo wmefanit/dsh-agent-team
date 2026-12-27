@@ -2,6 +2,7 @@ import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { AgentTeamClientMemberStatus } from '@contexera/dsh-agent-team/types'
 import type { TeamSidebarProps } from './slots.ts'
 import { TeamStateDot } from './TeamStateDot.tsx'
+import { redactSensitiveText } from './team-formatters.ts'
 import type { TeamStateDotState } from './TeamStateDot.tsx'
 import css from './presence.module.css'
 
@@ -15,7 +16,8 @@ export function presenceLabel(status: AgentTeamClientMemberStatus, t: TeamSideba
 export function diagnosticText(status: Pick<AgentTeamClientMemberStatus, 'diagnostic'>): string {
   const diagnostic = status.diagnostic
   if (diagnostic === undefined) return ''
-  return diagnostic.location === undefined ? diagnostic.detail : `${diagnostic.detail} (${diagnostic.location.path})`
+  const text = diagnostic.location === undefined ? diagnostic.detail : `${diagnostic.detail} (${diagnostic.location.path})`
+  return redactSensitiveText(text)
 }
 
 export function restartOffered(status: AgentTeamClientMemberStatus): boolean {

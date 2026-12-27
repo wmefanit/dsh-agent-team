@@ -58,6 +58,7 @@ import { surfaceVisibilityProbe, teamMessageSurface, visibleTeamSurface, isFactO
 export { teamMessageSurface, visibleTeamSurface, missingMessageRange } from './surface-visibility.ts'
 export { activityFact, activityText, type ActivityFact } from './activity-facts.ts'
 import { carriedInputOf, createTeamContextProjectionDefinition, foldTeamContextProjection, isAcceptanceNotice, TEAM_INBOX_NOTICE_SUMMARY, TEAM_RECOVERY_NOTICE_SUMMARY, type TeamContextProjectionState } from './context-projection.ts'
+import { redactSensitiveText } from './redaction.ts'
 import { AGENT_TEAM_HUMAN_MEMBER_ID, AgentTeamLedger, agentTeamHostActor, agentTeamHumanActor, type AgentTeamLedgerResult, type AgentTeamThreadReadOutcome } from './ledger.ts'
 import { deepCopyCapabilities, MemberRuntime, type TurnBoundary } from './member-runtime.ts'
 import { initializeMemberPrivateMemory, localMemberMemoryDirectory, memberMemoryDirectoryPath } from './private-assets.ts'
@@ -4688,8 +4689,8 @@ export default class AgentTeam extends TypertRemoteService {
     | [slot: 'activation' | 'preTurnCancellation' | 'modelApply' | 'capabilityApply', value: AgentTeamMemberDiagnostic]
   ): void {
     const failures = this.memberFailures.get(memberId) ?? {}
-    if (slot === 'runtime') failures[slot] = value
-    else failures[slot] = Object.freeze(value)
+    if (slot === 'runtime') failures[slot] = redactSensitiveText(value)
+    else failures[slot] = Object.freeze({ ...value, detail: redactSensitiveText(value.detail) })
     this.memberFailures.set(memberId, failures)
   }
 

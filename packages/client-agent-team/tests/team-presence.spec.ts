@@ -49,4 +49,11 @@ describe('Member restart affordance', () => {
     expect(presenceLabel(unavailable(), t)).toBe('不可用')
     expect(presenceLabel(unavailable({ class: 'session-refused', detail: 'refused' }), t)).toBe('不可用: refused')
   })
+
+  it('redacts credentials in diagnostics before rendering them', () => {
+    const status = unavailable({ class: 'runtime', detail: 'gateway 503: api_key=sk-live-secret123456 rejected' })
+    expect(diagnosticText(status)).toContain('gateway 503')
+    expect(diagnosticText(status)).not.toContain('sk-live-secret123456')
+    expect(presenceLabel(status, t)).not.toContain('sk-live-secret123456')
+  })
 })

@@ -47,6 +47,10 @@
   white-space: nowrap;
 }
 
+.copy .errorReason {
+  color: var(--dsw-alias-state-error-primary);
+}
+
 /* One width in both directions: the label changes between add and remove, the shape does not. */
 .action {
   justify-self: end;

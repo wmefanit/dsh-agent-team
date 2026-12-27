@@ -2,6 +2,8 @@ import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { AgentTeamClientMemberStatus } from '@contexera/dsh-agent-team/types'
 import type { TeamSidebarProps } from './slots.ts'
 import { TeamMemberAvatar } from './TeamMemberAvatar.tsx'
+import { diagnosticText } from './TeamPresenceDot.tsx'
+import { firstSentence } from './team-formatters.ts'
 import css from './member-row.module.css'
 
 export interface TeamMemberAction {
@@ -22,11 +24,13 @@ export function TeamMemberIdentity({ status, name, className, t }: {
   readonly className?: string | undefined
   readonly t: TeamSidebarProps['t']
 }) {
+  const detail = status.presence === 'error' ? diagnosticText(status) : ''
   return <>
     <TeamMemberAvatar status={status} t={t} />
     <span className={className === undefined ? css.copy : `${css.copy} ${className}`}>
       <strong>{name ?? `@${status.member.handle.replace(/^@/, '')}`}</strong>
       <small>{status.member.description}</small>
+      {detail === '' ? null : <small className={css.errorReason} title={detail}>{firstSentence(detail)}</small>}
     </span>
   </>
 }
