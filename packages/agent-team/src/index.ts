@@ -636,6 +636,8 @@ export default class AgentTeam extends TypertRemoteService {
   private readonly missingReportActiveTurns = new Set<AgentTeamMemberId>()
   /** Last turn did not end cleanly (error/aborted/blocked/max-tokens), so do not nudge it. */
   private readonly missingReportUncleanTurns = new Set<AgentTeamMemberId>()
+  /** Direct facts at or below this ledger sequence were waived (unclean turn, switch off, disposal) and are never nudged. */
+  private readonly missingReportWaivedThrough = new Map<AgentTeamMemberId, number>()
   private readonly sessionReader = new StoredSessionReader(this.ctx)
   private readonly memberFailures = new Map<AgentTeamMemberId, {
     activation?: AgentTeamMemberDiagnostic
@@ -729,6 +731,7 @@ export default class AgentTeam extends TypertRemoteService {
     this.ctx.on('loader/volatile-update', () => {
       this.syncHumanHandle()
       this.syncWorkerExposure()
+      this.syncMissingReportNudge()
     })
   }
 
@@ -1297,7 +1300,7 @@ export default class AgentTeam extends TypertRemoteService {
     if (disposed !== undefined) {
       this.missingReportActiveTurns.delete(disposed.memberId)
       this.missingReportUncleanTurns.delete(disposed.memberId)
-      this.missingReportObligations.delete(disposed.memberId)
+      this.waiveMissingReportObligations(disposed.memberId)
     }
     if (!this.accepting) return
     // The Agent's write handle is closed before this event, but its Session
@@ -4454,8 +4457,13 @@ export default class AgentTeam extends TypertRemoteService {
           this.clearCompactionRecovery(member.memberId)
         }
         if (event.type === 'turn/end') {
-          if (event.data.reason.kind === 'completed') this.missingReportUncleanTurns.delete(member.memberId)
-          else this.missingReportUncleanTurns.add(member.memberId)
+          if (event.data.reason.kind === 'completed') {
+            this.missingReportUncleanTurns.delete(member.memberId)
+          } else {
+            this.missingReportUncleanTurns.add(member.memberId)
+            // 报错/被停止不算“忘了汇报”：作废这轮攒下的欠账，之后的正常回合也不补催。
+            this.waiveMissingReportObligations(member.memberId)
+          }
         }
       })
       installMemberCompaction(
@@ -7237,8 +7245,35 @@ export default class AgentTeam extends TypertRemoteService {
     return scope.kind === 'thread' ? `thread:${scope.threadRef}` : `main:${scope.projectRef}`
   }
 
+  /** Drop owed reminders and remember their newest source, so unread facts cannot re-record them later. */
+  private waiveMissingReportObligations(memberId: AgentTeamMemberId): void {
+    const byScope = this.missingReportObligations.get(memberId)
+    if (byScope === undefined) return
+    let through = this.missingReportWaivedThrough.get(memberId) ?? 0
+    for (const obligation of byScope.values()) through = Math.max(through, obligation.sourceSequence)
+    this.missingReportWaivedThrough.set(memberId, through)
+    this.missingReportObligations.delete(memberId)
+  }
+
+  private waiveMissingReportThrough(memberId: AgentTeamMemberId, sequence: number): void {
+    if (sequence <= (this.missingReportWaivedThrough.get(memberId) ?? 0)) return
+    this.missingReportWaivedThrough.set(memberId, sequence)
+  }
+
+  /** The master switch went off: cancel owed reminders and any notice already queued in a live inbox. */
+  private syncMissingReportNudge(): void {
+    if (this.missingReportNudgeEnabled()) return
+    for (const [memberId, handle] of this.handles) {
+      this.waiveMissingReportObligations(memberId)
+      for (const pending of [...handle.agent.inbox.nextStep, ...handle.agent.inbox.nextTurn]) {
+        if (isMissingReportNotice(pending)) this.removeExpectedTeamWake(handle.agent, pending)
+      }
+    }
+  }
+
   private recordMissingReportObligation(memberId: AgentTeamMemberId, workspaceId: WorkspaceId,
     scope: MissingReportScope, sourceSequence: number): void {
+    if (sourceSequence <= (this.missingReportWaivedThrough.get(memberId) ?? 0)) return
     let byScope = this.missingReportObligations.get(memberId)
     if (byScope === undefined) {
       byScope = new Map()
@@ -7253,7 +7288,12 @@ export default class AgentTeam extends TypertRemoteService {
   /** Record only direct mentions and task assignments; ordinary chatter creates no obligation. */
   private recordMissingReportObligations(member: AgentTeamAgentMember,
     material: ReturnType<AgentTeamLedger['notificationSnapshot']>): void {
-    if (!this.missingReportNudgeEnabled()) return
+    const enabled = this.missingReportNudgeEnabled()
+    let newestDirect = 0
+    const record = (workspaceId: WorkspaceId, scope: MissingReportScope, sourceSequence: number): void => {
+      newestDirect = Math.max(newestDirect, sourceSequence)
+      if (enabled) this.recordMissingReportObligation(member.memberId, workspaceId, scope, sourceSequence)
+    }
     for (const { item, facts } of material.threads) {
       const scope: MissingReportScope = { kind: 'thread', threadRef: item.thread.threadRef }
       for (const fact of facts) {
@@ -7261,13 +7301,13 @@ export default class AgentTeam extends TypertRemoteService {
         if (fact.fact.kind === 'message') {
           const message = fact.fact.message
           if (message.sender === member.memberId || !fact.fact.mentions.includes(member.memberId)) continue
-          this.recordMissingReportObligation(member.memberId, item.workspaceId, scope, message.sequence)
+          record(item.workspaceId, scope, message.sequence)
         } else if (fact.fact.kind === 'activity') {
           const activity = fact.fact.activity
           if (activity.kind === 'transfer' && activity.to === member.memberId) {
-            this.recordMissingReportObligation(member.memberId, item.workspaceId, scope, activity.sequence)
+            record(item.workspaceId, scope, activity.sequence)
           } else if (activity.kind === 'promote' && item.task?.accountable === member.memberId) {
-            this.recordMissingReportObligation(member.memberId, item.workspaceId, scope, activity.sequence)
+            record(item.workspaceId, scope, activity.sequence)
           }
         }
       }
@@ -7277,9 +7317,11 @@ export default class AgentTeam extends TypertRemoteService {
       for (const entry of entries) {
         if (!entry.direct || entry.kind !== 'message') continue
         if (entry.message.sender === member.memberId || !entry.mentions.includes(member.memberId)) continue
-        this.recordMissingReportObligation(member.memberId, project.workspaceId, scope, entry.sequence)
+        record(project.workspaceId, scope, entry.sequence)
       }
     }
+    // 开关关着时看到的直接 @ 不算欠账：重新打开后也不补催。
+    if (!enabled && newestDirect > 0) this.waiveMissingReportThrough(member.memberId, newestDirect)
   }
 
   private missingReportToolCallDenial(memberId: AgentTeamMemberId, toolName: string, args: unknown): string | undefined {
@@ -7293,7 +7335,7 @@ export default class AgentTeam extends TypertRemoteService {
     const ledger = this.ledger
     if (!this.accepting || ledger === undefined) return
     if (!this.missingReportNudgeEnabled()) {
-      this.missingReportObligations.delete(member.memberId)
+      this.waiveMissingReportObligations(member.memberId)
       return
     }
     if (this.memberFailures.get(member.memberId)?.runtime !== undefined) return
