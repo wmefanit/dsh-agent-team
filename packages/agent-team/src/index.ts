@@ -57,7 +57,7 @@ import { AGENT_TEAM_PLUGIN_ID, isAgentTeamContextSource, isAgentTeamSource } fro
 import { surfaceVisibilityProbe, teamMessageSurface, visibleTeamSurface, isFactOnSurface, isMainEntryOnSurface } from './surface-visibility.ts'
 export { teamMessageSurface, visibleTeamSurface, missingMessageRange } from './surface-visibility.ts'
 export { activityFact, activityText, type ActivityFact } from './activity-facts.ts'
-import { carriedInputOf, createTeamContextProjectionDefinition, foldTeamContextProjection, isAcceptanceNotice, TEAM_INBOX_NOTICE_SUMMARY, TEAM_RECOVERY_NOTICE_SUMMARY, type TeamContextProjectionState } from './context-projection.ts'
+import { carriedInputOf, createTeamContextProjectionDefinition, foldTeamContextProjection, isAcceptanceNotice, TEAM_INBOX_NOTICE_SUMMARY, TEAM_RECOVERY_NOTICE_SUMMARY, TEAM_STAFFING_NOTICE_SUMMARY, type TeamContextProjectionState } from './context-projection.ts'
 import { AGENT_TEAM_HUMAN_MEMBER_ID, AgentTeamLedger, agentTeamHostActor, agentTeamHumanActor, type AgentTeamLedgerResult, type AgentTeamThreadReadOutcome } from './ledger.ts'
 import { deepCopyCapabilities, MemberRuntime, type TurnBoundary } from './member-runtime.ts'
 import { initializeMemberPrivateMemory, localMemberMemoryDirectory, memberMemoryDirectoryPath } from './private-assets.ts'
@@ -65,6 +65,11 @@ import { AGENT_TEAM_TOOL_NAMES, FILE_READ_TOOL_NAMES, isExtraToolGrantCandidate,
 import {
   EXTRA_TOOL_GRANTS_FIELD, extraToolGrantsFrom, sanitizeExtraToolGrants,
 } from './member-tool-grants.ts'
+import {
+  DELEGATED_STAFFING_FIELD, DEFAULT_HIRE_MODEL_FIELD, DEFAULT_HIRE_MODEL_DEFAULT,
+  delegatedActionsFor, defaultHireModelFrom, hasAnyDelegatedStaffing, parseModelRouteString, sanitizeDelegatedStaffing,
+  type DelegatedStaffingAction, type DelegatedStaffingGrant,
+} from './delegated-staffing.ts'
 import { PROJECT_OWNER_SECTION, projectOwnerGuidance } from './project-owner-guidance.ts'
 import { TOOL_AVAILABILITY_SECTION, toolAvailabilityGuidance } from './tool-availability-guidance.ts'
 import { failureMessage, classifyRecoverableError, failureDetail, RecoveryCoordinator, type RecoveryFact } from './recovery.ts'
@@ -333,6 +338,7 @@ export { AGENT_TEAM_HUMAN_HANDLE, AGENT_TEAM_HUMAN_MEMBER_ID, AGENT_TEAM_INITIAL
 export { HUMAN_PROFILE_DEFAULT_NAME, HUMAN_PROFILE_REPO_URL, HUMAN_PROFILE_SETTINGS_SCHEMA, HUMAN_PROFILE_VERSION, assertValidHumanName, normalizeHumanName } from './human-profile.ts'
 export { DEFAULT_WEBHOOK_CONFIG, EXTRA_TOOL_GRANTS_SETTINGS_SCHEMA, HOST_ROW_FIELDS, MEMBER_COMPACTION_SETTINGS_SCHEMA, TEAM_HOST_ROW_SETTINGS_SCHEMA, WAKE_RECYCLE_SETTINGS_SCHEMA, WEBHOOK_SETTINGS_SCHEMA, planHostRowWrite, type Config, type HostRowField, type HostRowWrite, type WebhookConfig } from './host-row-settings.ts'
 export { EXTRA_TOOL_GRANTS_FIELD, extraToolGrantsFrom, sanitizeExtraToolGrants } from './member-tool-grants.ts'
+export { DELEGATED_STAFFING_ACTIONS, DELEGATED_STAFFING_FIELD, DEFAULT_HIRE_MODEL_DEFAULT, DEFAULT_HIRE_MODEL_FIELD, delegatedActionsFor, delegatedStaffingFrom, defaultHireModelFrom, hasAnyDelegatedStaffing, parseModelRouteString, sanitizeDelegatedStaffing, type DelegatedStaffingAction, type DelegatedStaffingGrant } from './delegated-staffing.ts'
 export { HUMAN_PROFILE_SETTINGS_NAMESPACE, LEGACY_HUMAN_PROFILE_SETTINGS_NAMESPACE } from './human-settings.ts'
 export { humanAvatarsRoot } from './human-avatar.ts'
 export { AGENT_TEAM_TOOL_NAMES } from './member-tool-policy.ts'
@@ -604,6 +610,7 @@ export default class AgentTeam extends TypertRemoteService {
   private presenceEpoch = 0
   private readonly changeWaiters = new Set<ChangeWaiter>()
   private workerExposure: boolean
+  private delegatedStaffingExposure = new Map<AgentTeamMemberId, boolean>()
 
   // Subscription runtime handles and caches are process-local, not durable; private tables retain the restart obligations.
   private subscriptionDomain?: Domain<typeof subscriptionDomainSpec>
@@ -722,6 +729,7 @@ export default class AgentTeam extends TypertRemoteService {
     this.ctx.on('loader/volatile-update', () => {
       this.syncHumanHandle()
       this.syncWorkerExposure()
+      this.syncDelegatedStaffingExposure()
     })
   }
 
@@ -967,6 +975,58 @@ export default class AgentTeam extends TypertRemoteService {
     return sanitizeExtraToolGrants(this.config[EXTRA_TOOL_GRANTS_FIELD].get())
   }
 
+  /** Live delegated staffing grants, read fresh on every check and turn boundary. */
+  private delegatedStaffingGrants(): readonly DelegatedStaffingGrant[] {
+    const raw = this.config[DELEGATED_STAFFING_FIELD]?.get()
+    return Array.isArray(raw) ? sanitizeDelegatedStaffing(raw) : Object.freeze([])
+  }
+
+  /** Whether `memberId` currently holds any delegated staffing right. */
+  private delegatedStaffingEnabledFor(memberId: AgentTeamMemberId): boolean {
+    return hasAnyDelegatedStaffing(this.delegatedStaffingGrants(), memberId)
+  }
+
+  /** Live default model route string for delegated hiring. */
+  private defaultHireModelRoute(): string {
+    return defaultHireModelFrom(this.config[DEFAULT_HIRE_MODEL_FIELD]?.get()) ?? DEFAULT_HIRE_MODEL_DEFAULT
+  }
+
+  /** Follow changes to `delegatedStaffing` on live Member tool surfaces at turn boundaries. */
+  private syncDelegatedStaffingExposure(): void {
+    for (const [memberId, handle] of this.handles) {
+      const enabled = this.delegatedStaffingEnabledFor(memberId)
+      if (this.delegatedStaffingExposure.get(memberId) === enabled) continue
+      this.delegatedStaffingExposure.set(memberId, enabled)
+      void (async () => {
+        try {
+          await this.memberRuntime.awaitTurnBoundary(handle)
+          while (this.accepting && this.handles.get(memberId) === handle && this.runningAgents.has(handle.agent.id)) {
+            await this.memberRuntime.awaitTurnBoundary(handle)
+          }
+          if (!this.accepting || this.handles.get(memberId) !== handle) return
+          if (this.delegatedStaffingEnabledFor(memberId) !== enabled) return
+          const member = this.requireLedger().getMember(memberId)
+          if (member === undefined) return
+          this.memberRuntime.toolPolicy.reapplyMemberToolPolicy(member, this.workerEnabled(), this.extraToolGrants(), enabled)
+          this.injectDelegatedStaffingNotice(handle.agent, enabled)
+        } catch (error: unknown) {
+          this.ctx.logger.warn(`agent-team: failed to apply delegated staffing grant update to member '${this.memberLabel(memberId)}': ${error instanceof Error ? error.message : String(error)}`)
+        }
+      })()
+    }
+  }
+
+  /** Tell the Member about a live delegated-staffing grant change without touching the cached system prompt. */
+  private injectDelegatedStaffingNotice(agent: Agent, enabled: boolean): void {
+    const text = enabled
+      ? 'team_staffing 已可用：在授权工作区内建成员/拉成员入区/设项目 owner；参数见工具定义。'
+      : 'team_staffing 已撤销：不要再调用该工具。'
+    agent.inject(createUserMessage({
+      content: [{ type: 'text', text }],
+      source: { kind: AGENT_TEAM_PLUGIN_ID, form: 'notice', summary: TEAM_STAFFING_NOTICE_SUMMARY },
+    }))
+  }
+
   /**
    * Follow the Worker switch on the live surfaces. The loader event fires for any
    * volatile row update, so the switch is compared before anything is applied;
@@ -1007,7 +1067,7 @@ export default class AgentTeam extends TypertRemoteService {
         // the accepted intent now rather than restoring a pre-wait snapshot.
         const member = this.requireLedger().getMember(memberId)
         if (member === undefined) return
-        this.memberRuntime.toolPolicy.reapplyMemberToolPolicy(member, enabled, this.extraToolGrants())
+        this.memberRuntime.toolPolicy.reapplyMemberToolPolicy(member, enabled, this.extraToolGrants(), this.delegatedStaffingEnabledFor(memberId))
         // The swap released the applied-capability record; the stored intent is
         // in force again, so the roster must not read as pending after a toggle.
         this.memberRuntime.toolPolicy.recordAppliedCapabilities(memberId, member.capabilities)
@@ -2507,7 +2567,7 @@ export default class AgentTeam extends TypertRemoteService {
     // Shutdown releases boundary waits before disposing the active handles;
     // it must not install another observer or apply to that retiring scope.
     if (!this.accepting || this.generationSwappedDuringWait(memberId, active, boundary)) return 'deferred:generation-changed'
-    this.memberRuntime.toolPolicy.reapplyMemberToolPolicy(stored, this.workerEnabled(), this.extraToolGrants())
+    this.memberRuntime.toolPolicy.reapplyMemberToolPolicy(stored, this.workerEnabled(), this.extraToolGrants(), this.delegatedStaffingEnabledFor(memberId))
     this.memberRuntime.swapSkillSelection(memberId, stored.capabilities?.skills?.allow)
     this.memberRuntime.toolPolicy.recordAppliedCapabilities(memberId, stored.capabilities)
     return 'applied'
@@ -3602,7 +3662,7 @@ export default class AgentTeam extends TypertRemoteService {
       projectRefs: [],
     }, { modelValidated: true, authorize }))
     return Object.freeze({
-      requestId: written.requestId,
+      requestId: request.requestId,
       outcome: 'committed' as const,
       receipt: written.receipt,
       memberRef: written.status.member.memberId,
@@ -3628,7 +3688,7 @@ export default class AgentTeam extends TypertRemoteService {
       description,
     }, { authorize }))
     return Object.freeze({
-      requestId: written.requestId,
+      requestId: request.requestId,
       outcome: 'committed' as const,
       receipt: written.receipt,
       projectRef: written.project.projectRef,
@@ -3671,7 +3731,7 @@ export default class AgentTeam extends TypertRemoteService {
       return { receipt: result.receipt, projectRef: result.projectRef }
     })
     return Object.freeze({
-      requestId: written.requestId,
+      requestId: request.requestId,
       action: request.action,
       outcome: 'committed' as const,
       receipt: written.receipt,
@@ -3728,7 +3788,7 @@ export default class AgentTeam extends TypertRemoteService {
     const project = this.requireLedger().getProject(request.projectRef)
     if (project === undefined) throw new Error(`unknown Project '${request.projectRef}'`)
     return Object.freeze({
-      requestId: written.requestId,
+      requestId: request.requestId,
       action: request.action,
       outcome: 'committed' as const,
       receipt: written.receipt,
@@ -3750,7 +3810,7 @@ export default class AgentTeam extends TypertRemoteService {
     let cleanupWarning: string | undefined
     const subscriptionsCleared = await this.forgetProjectSubscriptions(request.projectRef, (message) => { cleanupWarning ??= message })
     return Object.freeze({
-      requestId: written.requestId,
+      requestId: request.requestId,
       action: request.action,
       outcome: 'committed' as const,
       receipt: written.receipt,
@@ -3787,7 +3847,7 @@ export default class AgentTeam extends TypertRemoteService {
       ...(request.capabilities === undefined ? {} : { capabilities: request.capabilities }),
     }, { authorize, modelValidated: true, reportApplyFailure: true }))
     return Object.freeze({
-      requestId: written.requestId,
+      requestId: request.requestId,
       outcome: 'committed' as const,
       receipt: written.receipt,
       memberRef: request.memberRef,
@@ -3824,7 +3884,7 @@ export default class AgentTeam extends TypertRemoteService {
       }
     })
     return Object.freeze({
-      requestId: written.requestId,
+      requestId: request.requestId,
       action: request.action,
       outcome: 'committed' as const,
       receipt: written.receipt,
@@ -3852,7 +3912,7 @@ export default class AgentTeam extends TypertRemoteService {
       return { receipt: result.receipt, releasedClaims: result.releasedClaims.length, removedAttention: result.removedAttention.length }
     })
     return Object.freeze({
-      requestId: written.requestId,
+      requestId: request.requestId,
       outcome: 'committed' as const,
       receipt: written.receipt,
       memberRef: request.memberRef,
@@ -3860,6 +3920,194 @@ export default class AgentTeam extends TypertRemoteService {
       workspaceIds: this.requireLedger().workspacesOf(request.memberRef),
       ...(written.releasedClaims === undefined ? {} : { releasedClaims: written.releasedClaims }),
       ...(written.removedAttention === undefined ? {} : { removedAttention: written.removedAttention }),
+    })
+  }
+
+
+  /**
+   * Authorize one live Agent Member for a delegated staffing action inside one
+   * specific Workspace. Caller identity comes strictly from the executing Agent,
+   * never from tool arguments.
+   */
+  private authorizeDelegatedStaffing(agent: Agent, workspaceId: WorkspaceId, action: DelegatedStaffingAction): AgentTeamAgentMember {
+    this.requireAccepting()
+    this.requireWorkspace(workspaceId)
+    const caller = this.memberForAgent(agent)
+    if (caller === undefined) {
+      throw new Error('delegated staffing requires an active Team Member session')
+    }
+    const ledger = this.requireLedger()
+    const stored = ledger.getMember(caller.memberId)
+    if (stored === undefined || stored.state !== 'enabled') {
+      throw new Error(`Member '${caller.memberId}' is not enabled for delegated staffing`)
+    }
+    const allowed = delegatedActionsFor(this.delegatedStaffingGrants(), caller.memberId, workspaceId)
+    if (!allowed.includes(action)) {
+      throw new Error(`Member '${stored.handle}' is not authorized to perform '${action}' in Workspace '${workspaceId}' (delegated_staffing_forbidden)`)
+    }
+    return stored
+  }
+
+  /** Resolve and strictly validate the model route for a delegated hire without altering defaults. */
+  private async resolveDelegatedHireModel(explicitModel: string | undefined): Promise<AgentTeamModelSelection> {
+    const raw = explicitModel === undefined ? this.defaultHireModelRoute() : explicitModel
+    const parsed = parseModelRouteString(raw)
+    if (parsed === undefined) {
+      throw new Error(`invalid model route '${raw}': expected 'provider/model'`)
+    }
+    await this.assertModelRoute(parsed)
+    return parsed
+  }
+
+  /**
+   * Restricted Member-facing hiring path. Creates a plain `team-member` directly
+   * in the authorized Workspace (atomic via `addMemberInternal` + `requestId`
+   * idempotency), so a retry never duplicates a Member and no post-create join
+   * step can leave an orphan.
+   */
+  async staffingCreateMemberForAgent(
+    agent: Agent,
+    request: {
+      readonly requestId: AgentTeamRequestId
+      readonly workspaceId: WorkspaceId
+      readonly handle: string
+      readonly description: string
+      readonly model?: string | undefined
+      readonly projectRef?: AgentTeamProjectRef | undefined
+    },
+  ): Promise<{
+    readonly requestId: AgentTeamRequestId
+    readonly outcome: 'committed'
+    readonly memberRef: AgentTeamMemberId
+    readonly handle: string
+    readonly workspaceId: WorkspaceId
+    readonly model: string
+  }> {
+    const caller = this.authorizeDelegatedStaffing(agent, request.workspaceId, 'create_member')
+    const description = request.description.trim()
+    if (description === '') throw new Error('delegated create_member requires a non-empty description')
+    const ledger = this.requireLedger()
+    if (request.projectRef !== undefined) {
+      const project = ledger.getProject(request.projectRef)
+      if (project === undefined || project.workspaceId !== request.workspaceId) {
+        throw new Error(`Project '${request.projectRef}' does not belong to authorized Workspace '${request.workspaceId}'`)
+      }
+    }
+    const model = ledger.hasCommitted(request.requestId)
+      ? parseModelRouteString(request.model ?? this.defaultHireModelRoute()) ?? { provider: 'default', model: 'default' }
+      : await this.resolveDelegatedHireModel(request.model)
+    const authorize = () => { this.authorizeDelegatedStaffing(agent, request.workspaceId, 'create_member') }
+    const written = await this.addMemberInternal({
+      requestId: request.requestId,
+      workspaceId: request.workspaceId,
+      handle: request.handle,
+      description,
+      presetId: MEMBER_SESSION_PRESET_ID,
+      model,
+      projectRefs: [],
+    }, { modelValidated: true, authorize })
+    const resolvedModel = written.status.member.model === undefined
+      ? `${model.provider}/${model.model}`
+      : `${written.status.member.model.provider}/${written.status.member.model.model}`
+    if (request.projectRef !== undefined) {
+      try {
+        await this.postMainMessageAs(this.memberReadActor(agent, request.workspaceId), {
+          requestId: `${request.requestId}:announce` as AgentTeamRequestId,
+          workspaceId: request.workspaceId,
+          projectRef: request.projectRef,
+          body: `已招入新成员 @${written.status.member.handle}（${written.status.member.memberId}，模型 ${resolvedModel}）：${description}`,
+        })
+      } catch (error: unknown) {
+        this.ctx.logger.warn(`agent-team: delegated hire announcement failed for '${written.status.member.handle}': ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    this.ctx.logger.info(`agent-team: member '${caller.handle}' created '${written.status.member.handle}' in workspace '${request.workspaceId}' with model '${resolvedModel}'`)
+    return Object.freeze({
+      requestId: request.requestId,
+      outcome: 'committed' as const,
+      memberRef: written.status.member.memberId,
+      handle: written.status.member.handle,
+      workspaceId: request.workspaceId,
+      model: resolvedModel,
+    })
+  }
+
+  /**
+   * Restricted Member-facing Workspace join. Adds only participation inside the
+   * authorized Workspace; never changes the target Member's model, description,
+   * capabilities, or ownership in any other Workspace.
+   */
+  async staffingJoinWorkspaceForAgent(
+    agent: Agent,
+    request: {
+      readonly requestId: AgentTeamRequestId
+      readonly workspaceId: WorkspaceId
+      readonly memberRef: AgentTeamMemberId
+    },
+  ): Promise<{
+    readonly requestId: AgentTeamRequestId
+    readonly outcome: 'committed'
+    readonly memberRef: AgentTeamMemberId
+    readonly workspaceId: WorkspaceId
+  }> {
+    this.authorizeDelegatedStaffing(agent, request.workspaceId, 'join_workspace')
+    const authorize = () => { this.authorizeDelegatedStaffing(agent, request.workspaceId, 'join_workspace') }
+    const written = await this.joinWorkspaceInternal({
+      requestId: request.requestId,
+      workspaceId: request.workspaceId,
+      memberId: request.memberRef,
+    }, { authorize })
+    return Object.freeze({
+      requestId: request.requestId,
+      outcome: 'committed' as const,
+      memberRef: request.memberRef,
+      workspaceId: request.workspaceId,
+    })
+  }
+
+  /**
+   * Restricted Member-facing Project owner grant/update inside an authorized
+   * Workspace. Removing owners is deliberately unavailable on this surface.
+   */
+  async staffingSetProjectOwnerForAgent(
+    agent: Agent,
+    request: {
+      readonly requestId: AgentTeamRequestId
+      readonly workspaceId: WorkspaceId
+      readonly projectRef: AgentTeamProjectRef
+      readonly memberRef: AgentTeamMemberId
+      readonly mode: 'add' | 'update'
+      readonly responsibility: string
+    },
+  ): Promise<{
+    readonly requestId: AgentTeamRequestId
+    readonly outcome: 'committed'
+    readonly mode: 'add' | 'update'
+    readonly projectRef: AgentTeamProjectRef
+    readonly memberRef: AgentTeamMemberId
+    readonly responsibility: string
+  }> {
+    this.authorizeDelegatedStaffing(agent, request.workspaceId, 'set_project_owner')
+    const project = this.requireLedger().getProject(request.projectRef)
+    if (project === undefined || project.workspaceId !== request.workspaceId) {
+      throw new Error(`Project '${request.projectRef}' does not belong to authorized Workspace '${request.workspaceId}'`)
+    }
+    const responsibility = request.responsibility.trim()
+    if (request.mode === 'add' && responsibility === '') {
+      throw new Error('delegated set_project_owner add requires a non-empty responsibility')
+    }
+    const authorize = () => { this.authorizeDelegatedStaffing(agent, request.workspaceId, 'set_project_owner') }
+    const base = { requestId: request.requestId, workspaceId: request.workspaceId, projectRef: request.projectRef, memberId: request.memberRef, responsibility }
+    const written = request.mode === 'add'
+      ? await this.addProjectOwnerInternal(base, { authorize })
+      : await this.updateProjectOwnerInternal(base, { authorize })
+    return Object.freeze({
+      requestId: request.requestId,
+      outcome: 'committed' as const,
+      mode: request.mode,
+      projectRef: written.projectRef,
+      memberRef: request.memberRef,
+      responsibility,
     })
   }
 
@@ -4408,7 +4656,7 @@ export default class AgentTeam extends TypertRemoteService {
     return async (agentCtx: Context, agent: Agent) => {
       try {
         await this.ctx.agentPresets.mount(agentCtx, member.presetId)
-        this.memberRuntime.toolPolicy.applyMemberToolPolicy(agentCtx, member, this.workerEnabled(), this.extraToolGrants())
+        this.memberRuntime.toolPolicy.applyMemberToolPolicy(agentCtx, member, this.workerEnabled(), this.extraToolGrants(), this.delegatedStaffingEnabledFor(member.memberId))
         this.validateMemberPreset(agentCtx)
       } catch (error) {
         // Tag composition failures with their own class: the activation
@@ -4424,7 +4672,7 @@ export default class AgentTeam extends TypertRemoteService {
       this.memberRuntime.toolPolicy.observeMemberToolPolicyTurns(agentCtx, agent, member.memberId, () => {
         const current = this.requireLedger().getMember(member.memberId)
         if (current === undefined) throw new Error(`Member '${member.memberId}' is no longer in the Team ledger`)
-        return { member: current, workerEnabled: this.workerEnabled(), grants: this.extraToolGrants() }
+        return { member: current, workerEnabled: this.workerEnabled(), grants: this.extraToolGrants(), delegatedStaffingEnabled: this.delegatedStaffingEnabledFor(member.memberId) }
       })
       agentCtx.on('session/event', (session, event) => {
         if (session !== agent.session) return
@@ -4520,6 +4768,7 @@ export default class AgentTeam extends TypertRemoteService {
       return false
     }
     this.handles.set(member.memberId, created)
+    this.delegatedStaffingExposure.set(member.memberId, this.delegatedStaffingEnabledFor(member.memberId))
     this.sessionOwnershipBlocked.delete(member.memberId)
     this.memberIdle.status(member.memberId, created.agent.status, Date.now())
     for (const slot of ACTIVATION_SUCCESS_FAILURE_SLOTS) this.clearMemberFailure(member.memberId, slot)

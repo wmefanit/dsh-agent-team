@@ -22,6 +22,7 @@ import { ROOT_AGENT_NAME } from '@deepseek-ai/dsh-subagent'
 import type { SubagentRuntime as SubagentRuntimeService } from '@deepseek-ai/dsh-subagent'
 import AgentTeam, { AGENT_TEAM_TOOL_NAMES } from '../src/index.ts'
 import { TOOL_AVAILABILITY_SECTION } from '../src/tool-availability-guidance.ts'
+import { TEAM_STAFFING_NOTICE_SUMMARY } from '../src/context-projection.ts'
 import { agentTeamHumanActor } from '../src/ledger.ts'
 import type { AgentTeamMemberCapabilities, AgentTeamMemberId, AgentTeamRequestId } from '../src/types.ts'
 import { drainCleanups, mountTeamMemberHost, provideQuietTokenMeter, skillRegistryFor, TEAM_SKILLS_PRESET_ROW } from './helpers/team-host-fixture.ts'
@@ -106,7 +107,7 @@ function toolNames(ctx: Context, agent: Agent): readonly string[] {
  * Worker switch off (the Host row's default): `team_worker` is not declared
  * until the switch is on, and the spec below covers that flip.
  */
-const MEMBER_TOOL_NAMES = [...AGENT_TEAM_TOOL_NAMES.filter(name => name !== 'team_worker'), 'skill'].sort()
+const MEMBER_TOOL_NAMES = [...AGENT_TEAM_TOOL_NAMES.filter(name => name !== 'team_worker' && name !== 'team_staffing'), 'skill'].sort()
 /** A tools allow-list that omits `skill` narrows away the loader as well as optional fixture tools. */
 const MEMBER_NARROWED_TOOL_NAMES = MEMBER_TOOL_NAMES.filter(name => name !== 'skill')
 
@@ -127,6 +128,27 @@ function setWorkerSwitch(ctx: Context, enabled: boolean): void {
   ctx.emit('loader/volatile-update', [])
 }
 
+/**
+ * Replace the live delegated-staffing grants the way the settings row does:
+ * the Host reads `delegatedStaffing` fresh on each check and turn boundary, and
+ * the loader event drives the live surface reapply.
+ */
+function useDelegatedStaffingGrants(ctx: Context, initial: readonly { memberId: string; workspaceIds: readonly string[]; actions: readonly string[] }[]): (grants: readonly { memberId: string; workspaceIds: readonly string[]; actions: readonly string[] }[]) => void {
+  const config = ctx.agentTeam.config as unknown as { delegatedStaffing?: { get(): unknown } }
+  const original = config.delegatedStaffing
+  testCleanups.push(() => {
+    if (original === undefined) delete config.delegatedStaffing
+    else config.delegatedStaffing = original
+    ctx.emit('loader/volatile-update', [])
+  })
+  const set = (grants: readonly { memberId: string; workspaceIds: readonly string[]; actions: readonly string[] }[]): void => {
+    config.delegatedStaffing = { get: () => [...grants] }
+    ctx.emit('loader/volatile-update', [])
+  }
+  set(initial)
+  return set
+}
+
 function waitForIdle(ctx: Context, agent: Agent): Promise<void> {
   return new Promise(resolve => {
     const dispose = ctx.on('agent/status', ({ agent: subject, status }) => {
@@ -135,6 +157,12 @@ function waitForIdle(ctx: Context, agent: Agent): Promise<void> {
       resolve()
     })
   })
+}
+
+function staffingNotices(agent: Agent): readonly string[] {
+  return [...agent.inbox.nextStep, ...agent.inbox.nextTurn]
+    .filter(message => (message.source as { summary?: string }).summary === TEAM_STAFFING_NOTICE_SUMMARY)
+    .map(message => JSON.stringify(message.content))
 }
 
 function waitForRunning(ctx: Context, agent: Agent): Promise<void> {
@@ -327,6 +355,89 @@ describe('Agent Team member tool policy', () => {
     expect(toolNames(ctx, agent)).toEqual(expect.arrayContaining(['team_message', 'team_task', 'ordinary_tool']))
   })
 
+  it('declares team_staffing only for a Member with a live delegated staffing grant, and withdraws it live', async () => {
+    const adapter = new ScriptedAdapter()
+    useAdapter(adapter)
+    const { ctx, workspaceId } = shared
+    const setGrants = useDelegatedStaffingGrants(ctx, [])
+    const member = await addMember(ctx, workspaceId, 't22-delegated-staffing')
+    const agent = liveAgent(ctx, member)
+    const other = await addMember(ctx, workspaceId, 't22-delegated-other')
+    const otherAgent = liveAgent(ctx, other)
+    // Off by default: the restricted tool is neither declared nor admitted.
+    expect(toolNames(ctx, agent)).not.toContain('team_staffing')
+    const denied = await executeToolFixture(ctx, {
+      signal: new AbortController().signal, agent, name: 'team_staffing', callId: ToolCallId('t22-denied'),
+      arguments: { action: 'create_member', workspaceId, handle: 't22-new', description: 'new member' },
+    })
+    expect(denied.isError).toBe(true)
+    expect(JSON.stringify(denied)).toContain('not declared for this Team Member')
+
+    // Grant this Member only: the existing Session's next surface sees it with no restart.
+    setGrants([{ memberId: member.memberId, workspaceIds: [workspaceId], actions: ['create_member', 'join_workspace', 'set_project_owner'] }])
+    await vi.waitFor(() => {
+      expect(toolNames(ctx, agent)).toContain('team_staffing')
+    })
+    expect(toolNames(ctx, otherAgent)).not.toContain('team_staffing')
+    expect(staffingNotices(agent)).toHaveLength(1)
+    expect(staffingNotices(agent)[0]).toContain('team_staffing 已可用')
+    expect(staffingNotices(otherAgent)).toHaveLength(0)
+    // Re-emitting the unchanged volatile row injects nothing more.
+    ctx.emit('loader/volatile-update', [])
+    await Promise.resolve()
+    expect(staffingNotices(agent)).toHaveLength(1)
+
+    // The queued notice rides the next admitted request, without waking the idle Member.
+    adapter.enqueue([{ type: 'finish', reason: { kind: 'stop' } }])
+    const grantedIdle = waitForIdle(ctx, agent)
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'check staffing' }], source: { kind: 'user' } }))
+    await grantedIdle
+    expect(adapter.requests).toHaveLength(1)
+    expect(adapter.requests[0]?.tools?.map(tool => tool.name)).toContain('team_staffing')
+    expect(JSON.stringify(adapter.requests[0]?.messages)).toContain('team_staffing 已可用')
+
+    // Declaration and the execution guard agree: the call reaches Host authorization
+    // (here a missing Project inside the authorized Workspace, not a policy denial).
+    const attempted = await executeToolFixture(ctx, {
+      signal: new AbortController().signal, agent, name: 'team_staffing', callId: ToolCallId('t22-allowed'),
+      arguments: {
+        action: 'set_project_owner', workspaceId, memberRef: other.memberId,
+        projectRef: 'project:missing', ownerMode: 'add', responsibility: 'none',
+      },
+    })
+    expect(attempted.isError).toBe(true)
+    expect(JSON.stringify(attempted)).toContain("does not belong to authorized Workspace")
+    expect(JSON.stringify(attempted)).not.toContain('not declared for this Team Member')
+
+    // Revoke: withdrawn live, and the rest of the Team surface stays.
+    setGrants([])
+    await vi.waitFor(() => {
+      expect(toolNames(ctx, agent)).not.toContain('team_staffing')
+    })
+    expect(toolNames(ctx, agent)).toEqual(expect.arrayContaining(['team_message', 'team_task', 'ordinary_tool']))
+    expect(staffingNotices(agent)).toHaveLength(1)
+    expect(staffingNotices(agent)[0]).toContain('team_staffing 已撤销')
+    expect(staffingNotices(otherAgent)).toHaveLength(0)
+    // An unrelated volatile update with the same grant state injects nothing more.
+    ctx.emit('loader/volatile-update', [])
+    await Promise.resolve()
+    expect(staffingNotices(agent)).toHaveLength(1)
+    // The withdrawal notice also reaches the next admitted request.
+    adapter.enqueue([{ type: 'finish', reason: { kind: 'stop' } }])
+    const revokedIdle = waitForIdle(ctx, agent)
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'check revocation' }], source: { kind: 'user' } }))
+    await revokedIdle
+    expect(adapter.requests).toHaveLength(2)
+    expect(adapter.requests[1]?.tools?.map(tool => tool.name)).not.toContain('team_staffing')
+    expect(JSON.stringify(adapter.requests[1]?.messages)).toContain('team_staffing 已撤销')
+    const revoked = await executeToolFixture(ctx, {
+      signal: new AbortController().signal, agent, name: 'team_staffing', callId: ToolCallId('t22-revoked'),
+      arguments: { action: 'create_member', workspaceId, handle: 't22-new', description: 'new member' },
+    })
+    expect(revoked.isError).toBe(true)
+    expect(JSON.stringify(revoked)).toContain('not declared for this Team Member')
+  })
+
   it('declares a late own-scope registration to the model but still denies its direct and nested calls', async () => {
     const adapter = new ScriptedAdapter()
     useAdapter(adapter)
@@ -456,7 +567,7 @@ describe('Agent Team member tool policy', () => {
       // The direct call above is refused by the guard either way: that refusal,
       // not the declaration, is the rule that has to hold across Hosts.
       const declared = new Set(request.tools?.map(tool => tool.name))
-      expect([...AGENT_TEAM_TOOL_NAMES.filter(name => name !== 'team_worker'), 'ordinary_tool', 'spare_tool'].every(name => declared.has(name))).toBe(true)
+      expect([...AGENT_TEAM_TOOL_NAMES.filter(name => name !== 'team_worker' && name !== 'team_staffing'), 'ordinary_tool', 'spare_tool'].every(name => declared.has(name))).toBe(true)
       expect(declared.has('list_agents')).toBe(false)
       expect(declared.has('team_task_create')).toBe(false)
     }
@@ -487,7 +598,7 @@ describe('Agent Team member tool policy', () => {
     expect(adapter.requests).toHaveLength(3)
     // A resumed Member keeps its own tool set, and the ungranted global row stays masked.
     const resumedDeclared = new Set(adapter.requests.at(-1)?.tools?.map(tool => tool.name))
-    expect([...AGENT_TEAM_TOOL_NAMES.filter(name => name !== 'team_worker'), 'ordinary_tool', 'spare_tool'].every(name => resumedDeclared.has(name))).toBe(true)
+    expect([...AGENT_TEAM_TOOL_NAMES.filter(name => name !== 'team_worker' && name !== 'team_staffing'), 'ordinary_tool', 'spare_tool'].every(name => resumedDeclared.has(name))).toBe(true)
     expect(resumedDeclared.has('list_agents')).toBe(false)
   })
 

@@ -1,0 +1,161 @@
+/**
+ * Delegated staffing grants and default hire model settings for the Team Host row.
+ *
+ * Grants are strictly Host-managed and read live on every check and turn boundary:
+ * a Member holding a grant can never edit this list, grant itself new rights, or
+ * act outside its listed Workspaces.
+ * @module @contexera/dsh-agent-team/delegated-staffing
+ */
+
+import z from '@deepseek-ai/schemastery'
+
+/** The Host row field storing per-Member delegated staffing grants. */
+export const DELEGATED_STAFFING_FIELD = 'delegatedStaffing'
+
+/** The Host row field storing the default model route (`provider/model`) for delegated hiring. */
+export const DEFAULT_HIRE_MODEL_FIELD = 'defaultHireModel'
+
+/** Default hire model route when the Human has not customized the panel field. */
+export const DEFAULT_HIRE_MODEL_DEFAULT = 'my/pi_7'
+
+/** Allowed actions inside a delegated staffing grant. */
+export const DELEGATED_STAFFING_ACTIONS = Object.freeze([
+  'create_member',
+  'join_workspace',
+  'set_project_owner',
+] as const)
+
+export type DelegatedStaffingAction = typeof DELEGATED_STAFFING_ACTIONS[number]
+
+/** One Member's delegated staffing authority across one or more Workspaces. */
+export interface DelegatedStaffingGrant {
+  readonly memberId: string
+  readonly workspaceIds: readonly string[]
+  readonly actions: readonly DelegatedStaffingAction[]
+}
+
+const ACTION_SET: ReadonlySet<string> = new Set(DELEGATED_STAFFING_ACTIONS)
+
+/** Structural schema for a single delegated staffing entry. */
+export const DELEGATED_STAFFING_ENTRY_SCHEMA = /* @__PURE__ */ z.object({
+  memberId: /* @__PURE__ */ z.string().min(1),
+  workspaceIds: /* @__PURE__ */ z.array(/* @__PURE__ */ z.string().min(1)),
+  actions: /* @__PURE__ */ z.array(/* @__PURE__ */ z.union([
+    'create_member',
+    'join_workspace',
+    'set_project_owner',
+  ] as const)),
+})
+
+/** Structural schema for the delegated staffing list. */
+export const DELEGATED_STAFFING_VALUE_SCHEMA = /* @__PURE__ */ z.array(DELEGATED_STAFFING_ENTRY_SCHEMA)
+
+/** Structural schema for the default hire model route string. */
+export const DEFAULT_HIRE_MODEL_VALUE_SCHEMA = /* @__PURE__ */ z.string().min(1)
+
+/**
+ * Validate and normalize a list of delegated staffing grants.
+ * Duplicate entries for the same `memberId` are merged in first-occurrence order,
+ * and duplicate workspaceIds/actions collapse cleanly.
+ */
+export function sanitizeDelegatedStaffing(grants: readonly DelegatedStaffingGrant[]): readonly DelegatedStaffingGrant[] {
+  if (!Array.isArray(grants)) {
+    throw new TypeError('delegatedStaffing must be an array of grant objects')
+  }
+  const merged = new Map<string, { memberId: string; workspaceId: string; actions: Set<DelegatedStaffingAction> }>()
+  for (const raw of grants) {
+    if (typeof raw !== 'object' || raw === null) {
+      throw new TypeError('delegatedStaffing entries must be objects')
+    }
+    const memberId = typeof raw.memberId === 'string' ? raw.memberId.trim() : ''
+    if (memberId.length === 0) {
+      throw new TypeError('delegatedStaffing entry memberId must be a non-empty string')
+    }
+    if (!Array.isArray(raw.workspaceIds)) {
+      throw new TypeError('delegatedStaffing entry workspaceIds must be an array of strings')
+    }
+    if (!Array.isArray(raw.actions)) {
+      throw new TypeError('delegatedStaffing entry actions must be an array of strings')
+    }
+    const validActions: DelegatedStaffingAction[] = []
+    for (const action of raw.actions) {
+      if (typeof action !== 'string' || !ACTION_SET.has(action)) {
+        throw new TypeError(`delegatedStaffing action '${String(action)}' is not supported`)
+      }
+      validActions.push(action as DelegatedStaffingAction)
+    }
+    for (const workspaceId of raw.workspaceIds) {
+      const trimmed = typeof workspaceId === 'string' ? workspaceId.trim() : ''
+      if (trimmed.length === 0) {
+        throw new TypeError('delegatedStaffing workspaceIds entries must be non-empty strings')
+      }
+      const key = `${memberId}\u0000${trimmed}`
+      let bucket = merged.get(key)
+      if (bucket === undefined) {
+        bucket = { memberId, workspaceId: trimmed, actions: new Set<DelegatedStaffingAction>() }
+        merged.set(key, bucket)
+      }
+      for (const action of validActions) bucket.actions.add(action)
+    }
+  }
+  const result: DelegatedStaffingGrant[] = []
+  for (const bucket of merged.values()) {
+    if (bucket.actions.size === 0) continue
+    result.push(Object.freeze({
+      memberId: bucket.memberId,
+      workspaceIds: Object.freeze([bucket.workspaceId]),
+      actions: Object.freeze([...bucket.actions]),
+    }))
+  }
+  return Object.freeze(result)
+}
+
+/** Read an untrusted settings value for `delegatedStaffing`, returning `undefined` on invalid input. */
+export function delegatedStaffingFrom(value: unknown): readonly DelegatedStaffingGrant[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  try {
+    return sanitizeDelegatedStaffing(value as readonly DelegatedStaffingGrant[])
+  } catch {
+    return undefined
+  }
+}
+
+/** Parse a `provider/model` route string strictly; returns `undefined` if malformed. */
+export function parseModelRouteString(raw: string): { readonly provider: string; readonly model: string } | undefined {
+  const trimmed = raw.trim()
+  const slash = trimmed.indexOf('/')
+  if (slash <= 0 || slash === trimmed.length - 1) return undefined
+  const provider = trimmed.slice(0, slash).trim()
+  const model = trimmed.slice(slash + 1).trim()
+  if (provider.length === 0 || model.length === 0 || model.includes('/')) return undefined
+  return Object.freeze({ provider, model })
+}
+
+/** Read an untrusted settings value for `defaultHireModel`, returning `undefined` if unusable. */
+export function defaultHireModelFrom(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed.length === 0 ? undefined : trimmed
+}
+
+/** Allowed actions for `memberId` in `workspaceId` under the live grants. */
+export function delegatedActionsFor(
+  grants: readonly DelegatedStaffingGrant[],
+  memberId: string,
+  workspaceId: string,
+): readonly DelegatedStaffingAction[] {
+  const actions = new Set<DelegatedStaffingAction>()
+  for (const grant of grants) {
+    if (grant.memberId !== memberId || !grant.workspaceIds.includes(workspaceId)) continue
+    for (const action of grant.actions) actions.add(action)
+  }
+  return Object.freeze([...actions])
+}
+
+/** Whether `memberId` holds at least one delegated staffing action in at least one Workspace. */
+export function hasAnyDelegatedStaffing(
+  grants: readonly DelegatedStaffingGrant[],
+  memberId: string,
+): boolean {
+  return grants.some(grant => grant.memberId === memberId && grant.workspaceIds.length > 0 && grant.actions.length > 0)
+}

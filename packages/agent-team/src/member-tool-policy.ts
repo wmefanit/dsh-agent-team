@@ -16,6 +16,7 @@ import { MANAGER_TOOL_NAMES } from './manager-tool-policy.ts'
 /** The one Team tool a Host switch can withdraw from a Member's declared surface. */
 import { failureMessage } from './recovery.ts'
 const WORKER_TOOL_NAME = 'team_worker'
+const DELEGATED_STAFFING_TOOL_NAME = 'team_staffing'
 
 /** Model-facing capabilities every Team-enabled preset must publish. */
 export const AGENT_TEAM_TOOL_NAMES = Object.freeze([
@@ -30,6 +31,7 @@ export const AGENT_TEAM_TOOL_NAMES = Object.freeze([
   'team_reminder',
   'team_worker',
   'team_switch_workspace',
+  'team_staffing',
 ] as const)
 
 /** The DSH tool names that hand a Member an arbitrary shell on the Host. */
@@ -43,6 +45,7 @@ interface MemberToolPolicySnapshot {
   readonly member: AgentTeamAgentMember
   readonly workerEnabled: boolean
   readonly grants: readonly string[]
+  readonly delegatedStaffingEnabled?: boolean
 }
 
 /** Read the current intent synchronously: this runs from `session/event`, which cannot await. */
@@ -72,7 +75,7 @@ interface MemberToolState {
   enforcedAllow?: ReadonlySet<string>
   turnGrants?: ReadonlySet<string>
   turnFailure?: string
-  lastIntent?: Pick<MemberToolPolicySnapshot, 'member' | 'workerEnabled'>
+  lastIntent?: Pick<MemberToolPolicySnapshot, 'member' | 'workerEnabled' | 'delegatedStaffingEnabled'>
   // An applied empty overlay is not an unknown live surface.
   applied?: { readonly capabilities: AgentTeamMemberCapabilities | undefined }
   warnings?: readonly AgentTeamCapabilityWarning[]
@@ -149,9 +152,10 @@ export class MemberToolPolicy {
     member: AgentTeamAgentMember,
     workerEnabled: boolean,
     grants: readonly string[] = [],
+    delegatedStaffingEnabled = false,
   ): void {
     const bindings = this.members.get(member.memberId)?.bindings ?? this.mountMemberToolBindings(agentCtx, member.memberId)
-    this.installMemberToolPolicy(agentCtx, member, workerEnabled, grants, bindings)
+    this.installMemberToolPolicy(agentCtx, member, workerEnabled, grants, bindings, delegatedStaffingEnabled)
   }
 
   /**
@@ -191,7 +195,7 @@ export class MemberToolPolicy {
     let snapshot: MemberToolPolicySnapshot
     try {
       snapshot = readPolicy()
-      this.stateFor(memberId).lastIntent = { member: snapshot.member, workerEnabled: snapshot.workerEnabled }
+      this.stateFor(memberId).lastIntent = { member: snapshot.member, workerEnabled: snapshot.workerEnabled, delegatedStaffingEnabled: snapshot.delegatedStaffingEnabled ?? false }
     } catch (error) {
       // A settings read cannot be replaced with an invented list. The last
       // accepted Member intent is still enough to establish the no-grants
@@ -214,7 +218,7 @@ export class MemberToolPolicy {
       return
     }
     try {
-      this.installMemberToolPolicy(agentCtx, snapshot.member, snapshot.workerEnabled, snapshot.grants, bindings)
+      this.installMemberToolPolicy(agentCtx, snapshot.member, snapshot.workerEnabled, snapshot.grants, bindings, snapshot.delegatedStaffingEnabled ?? false)
     } catch (error) {
       this.failTurn(memberId, `could not establish the Member tool baseline: ${failureMessage(error)}`)
     }
@@ -246,6 +250,7 @@ export class MemberToolPolicy {
         accepted.workerEnabled,
         [...grants],
         bindings,
+        accepted.delegatedStaffingEnabled ?? false,
       )
     } catch (error) {
       this.failTurn(memberId, `could not refresh the Member tool baseline: ${failureMessage(error)}`)
@@ -270,6 +275,7 @@ export class MemberToolPolicy {
     workerEnabled: boolean,
     grants: readonly string[],
     bindings: ReadonlyMap<string, ToolDefinition>,
+    delegatedStaffingEnabled = false,
   ): void {
     const configured = member.capabilities?.tools?.allow
     // Drop unknown names instead of failing activation: a Harness upgrade renaming a tool must not make the Member unavailable. The warning carries the known-name digest for diagnosing drift.
@@ -279,9 +285,11 @@ export class MemberToolPolicy {
     const state = this.stateFor(member.memberId)
     if (dropped.length === 0) delete state.warnings
     else state.warnings = Object.freeze(dropped.map(name => ({ name, knownNames: known })))
+    const allowedTeamTool = (name: string): boolean =>
+      (workerEnabled || name !== WORKER_TOOL_NAME) && (delegatedStaffingEnabled || name !== DELEGATED_STAFFING_TOOL_NAME)
     const baseline = [...new Set([
-      ...(configured ?? known).filter(name => knownSet.has(name) && (workerEnabled || name !== WORKER_TOOL_NAME)),
-      ...AGENT_TEAM_TOOL_NAMES.filter(name => workerEnabled || name !== WORKER_TOOL_NAME),
+      ...(configured ?? known).filter(name => knownSet.has(name) && allowedTeamTool(name)),
+      ...AGENT_TEAM_TOOL_NAMES.filter(allowedTeamTool),
     ])]
     const inherited = this.inheritedToolNames(agentCtx)
     const grantNames = sanitizeExtraToolGrants(grants)
@@ -290,7 +298,7 @@ export class MemberToolPolicy {
       ...baseline,
       ...grantNames.filter(name => inherited.has(name)),
     ])]
-    state.lastIntent = Object.freeze({ member, workerEnabled })
+    state.lastIntent = Object.freeze({ member, workerEnabled, delegatedStaffingEnabled })
     try {
       this.installRestriction(agentCtx, member.memberId, desired, grantNames)
       return
@@ -425,9 +433,9 @@ export class MemberToolPolicy {
     this.stateFor(memberId).applied = { capabilities }
   }
 
-  reapplyMemberToolPolicy(member: AgentTeamAgentMember, workerEnabled: boolean, grants: readonly string[] = []): void {
+  reapplyMemberToolPolicy(member: AgentTeamAgentMember, workerEnabled: boolean, grants: readonly string[] = [], delegatedStaffingEnabled = false): void {
     const agentCtx = this.deps.liveMemberContext(member.memberId)
-    this.applyMemberToolPolicy(agentCtx, member, workerEnabled, grants)
+    this.applyMemberToolPolicy(agentCtx, member, workerEnabled, grants, delegatedStaffingEnabled)
   }
 
   private release(memberId: AgentTeamMemberId): void {

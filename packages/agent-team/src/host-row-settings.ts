@@ -16,6 +16,11 @@ import { SIDEBAR_ORDER_SETTINGS_SCHEMA, SIDEBAR_ORDER_VALUE_SCHEMA, type Sidebar
 import {
   EXTRA_TOOL_GRANTS_FIELD, EXTRA_TOOL_GRANTS_VALUE_SCHEMA, sanitizeExtraToolGrants,
 } from './member-tool-grants.ts'
+import {
+  DELEGATED_STAFFING_FIELD, DELEGATED_STAFFING_VALUE_SCHEMA, delegatedStaffingFrom, sanitizeDelegatedStaffing,
+  DEFAULT_HIRE_MODEL_FIELD, DEFAULT_HIRE_MODEL_DEFAULT, DEFAULT_HIRE_MODEL_VALUE_SCHEMA, defaultHireModelFrom,
+  type DelegatedStaffingGrant,
+} from './delegated-staffing.ts'
 
 /**
  * The webhook trigger's deployment facts: not the listener's host and port, which the
@@ -43,6 +48,8 @@ export interface Config {
   webhook: Volatile<WebhookConfig>
   sidebarOrder: Volatile<SidebarOrderConfig>
   extraToolGrants: Volatile<string[]>
+  delegatedStaffing: Volatile<DelegatedStaffingGrant[]>
+  defaultHireModel: Volatile<string>
 }
 
 /**
@@ -107,6 +114,12 @@ export const WEBHOOK_SETTINGS_SCHEMA = WEBHOOK_VALUE.default({}).volatile()
 /** Exact extra tool names shared by every Team Member in this profile; empty until the Human opts in. */
 export const EXTRA_TOOL_GRANTS_SETTINGS_SCHEMA = EXTRA_TOOL_GRANTS_VALUE_SCHEMA.default([]).volatile()
 
+/** Per-Member delegated staffing grants; empty until the Human configures one. */
+export const DELEGATED_STAFFING_SETTINGS_SCHEMA = DELEGATED_STAFFING_VALUE_SCHEMA.default([]).volatile()
+
+/** Default model route (`provider/model`) for delegated hiring; defaults to `my/pi_7`. */
+export const DEFAULT_HIRE_MODEL_SETTINGS_SCHEMA = DEFAULT_HIRE_MODEL_VALUE_SCHEMA.default(DEFAULT_HIRE_MODEL_DEFAULT).volatile()
+
 /**
  * The Host row's whole schema: the profile fields verbatim, so {@link HUMAN_PROFILE_SETTINGS_SCHEMA} keeps owning their volatility and defaults.
  * A patch layer replaces the row's whole config, so the parts are declared together.
@@ -119,10 +132,12 @@ export const TEAM_HOST_ROW_SETTINGS_SCHEMA = z.object({
   webhook: WEBHOOK_SETTINGS_SCHEMA,
   sidebarOrder: SIDEBAR_ORDER_SETTINGS_SCHEMA,
   [EXTRA_TOOL_GRANTS_FIELD]: EXTRA_TOOL_GRANTS_SETTINGS_SCHEMA,
+  [DELEGATED_STAFFING_FIELD]: DELEGATED_STAFFING_SETTINGS_SCHEMA,
+  [DEFAULT_HIRE_MODEL_FIELD]: DEFAULT_HIRE_MODEL_SETTINGS_SCHEMA,
 })
 
 /** Every field the row stores, in the order a migration writes them. */
-export const HOST_ROW_FIELDS = ['name', 'avatarRef', 'wakeRecycle', 'memberCompaction', 'worker', 'webhook', 'sidebarOrder', EXTRA_TOOL_GRANTS_FIELD] as const
+export const HOST_ROW_FIELDS = ['name', 'avatarRef', 'wakeRecycle', 'memberCompaction', 'worker', 'webhook', 'sidebarOrder', EXTRA_TOOL_GRANTS_FIELD, DELEGATED_STAFFING_FIELD, DEFAULT_HIRE_MODEL_FIELD] as const
 
 export type HostRowField = typeof HOST_ROW_FIELDS[number]
 
@@ -136,6 +151,8 @@ interface HostRowValues {
   readonly webhook: WebhookConfig
   readonly sidebarOrder: SidebarOrderConfig
   readonly [EXTRA_TOOL_GRANTS_FIELD]: string[]
+  readonly [DELEGATED_STAFFING_FIELD]: DelegatedStaffingGrant[]
+  readonly [DEFAULT_HIRE_MODEL_FIELD]: string
 }
 
 /** The values one migration writes into the current namespace; a field is present only when it must be written. */
@@ -189,6 +206,11 @@ const CARRY: { readonly [K in HostRowField]: Carry<HostRowValues[K]> } = {
     const grants = carriedGroup(EXTRA_TOOL_GRANTS_VALUE_SCHEMA)(raw)
     return grants === undefined ? undefined : [...sanitizeExtraToolGrants(grants)]
   },
+  [DELEGATED_STAFFING_FIELD]: raw => {
+    const grants = delegatedStaffingFrom(raw)
+    return grants === undefined ? undefined : [...sanitizeDelegatedStaffing(grants)]
+  },
+  [DEFAULT_HIRE_MODEL_FIELD]: raw => defaultHireModelFrom(raw),
 }
 
 /**

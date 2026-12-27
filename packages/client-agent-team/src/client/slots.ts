@@ -1,4 +1,5 @@
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { DelegatedStaffingFace } from './delegated-staffing.ts'
 import type {
   AgentTeamAddMemberRequest,
   AgentTeamArchiveProjectRequest,
@@ -181,6 +182,7 @@ export type TeamSidebarProps = PropsRuntime<'sidebar.workspaces'>
     loadModels: () => Promise<RemoteResult<TeamModelCatalog>>
     openMemberSession: (sessionId: AgentTeamClientMemberStatus['member']['sessionId'], reportFailure?: (message: string) => void) => void
     selectedProjectRef?: AgentTeamProjectRef
+    delegatedStaffing?: DelegatedStaffingFace | undefined
   }
 
 /** The Project subscription surface's two reads and its durable writes, all answered by the Host. */

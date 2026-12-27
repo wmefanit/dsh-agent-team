@@ -6,6 +6,8 @@ import {
 } from './human-identity.ts'
 import type { ExtraToolGrantsFace } from './extra-tool-grants.ts'
 import { ExtraToolGrantsSettings } from './ExtraToolGrantsSettings.tsx'
+import type { DelegatedStaffingFace } from './delegated-staffing.ts'
+import { DelegatedStaffingSettings } from './DelegatedStaffingSettings.tsx'
 import { EnvironmentCheck } from './EnvironmentCheck.tsx'
 import type { TeamEnvironmentSource } from './environment-check.ts'
 import type { TeamConfigFace, WorkerConfigFace, WakeRecycleConfigFace } from './team-config.ts'
@@ -31,6 +33,7 @@ export interface TeamSettingsInjected {
   wakeRecycleConfig?: WakeRecycleConfigFace | undefined
   /** The profile-wide exact tool-name grants; absent when either Remote is. */
   extraToolGrants?: ExtraToolGrantsFace | undefined
+  delegatedStaffing?: DelegatedStaffingFace | undefined
 }
 
 export type TeamSettingsProps =
@@ -41,7 +44,7 @@ export type TeamSettingsProps =
 export function TeamSettingsSection(props: TeamSettingsProps) {
   const { t, identity } = props
   const profile = useHumanIdentity(identity)
-  const hasAgentSettings = props.teamConfig || props.wakeRecycleConfig || props.extraToolGrants || props.workerConfig
+  const hasAgentSettings = props.teamConfig || props.wakeRecycleConfig || props.extraToolGrants || props.delegatedStaffing || props.workerConfig
 
   return <div className={css.section}>
     <h2 className={css.heading}>{t('teamSettingsTitle')}</h2>
@@ -55,6 +58,7 @@ export function TeamSettingsSection(props: TeamSettingsProps) {
       {props.teamConfig && <ContextSettings t={t} face={props.teamConfig} />}
       {props.wakeRecycleConfig && <WakeRecycleSettings t={t} face={props.wakeRecycleConfig} />}
       {props.extraToolGrants && <ExtraToolGrantsSettings t={t} face={props.extraToolGrants} />}
+      {props.delegatedStaffing && <DelegatedStaffingSettings t={t} face={props.delegatedStaffing} />}
       {props.workerConfig && <WorkerSettings t={t} face={props.workerConfig} />}
     </div>}
     <div className={css.environment}>

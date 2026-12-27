@@ -6,6 +6,7 @@ import { ModelPickerField, sameModel } from './MemberModelPicker.tsx'
 import { TeamMemberAvatar } from './TeamMemberAvatar.tsx'
 import { MemberRemindersSection } from './MemberRemindersSection.tsx'
 import { MemberWorkerRunsSection } from './MemberWorkerRunsSection.tsx'
+import { MemberDelegatedStaffingSection } from './DelegatedStaffingSettings.tsx'
 import { mintRequestId } from './requests.ts'
 import { useEditDialogSave } from './team-dialog-save.ts'
 import { TeamEditorDialog, TeamEditorFields } from './TeamEditorDialog.tsx'
@@ -78,8 +79,10 @@ export function MemberRecycleSection({ status, recycleMember, disabled, t }: {
 }
 
 
-export function AgentEditorDialog({ status, updateMember, recycleMember, loadModels, loadMemberReminders, cancelMemberReminder, loadWorkerRuns, stopWorker, inspectWorker, onCommitted, onClose, t }: {
+export function AgentEditorDialog({ status, workspaceId, delegatedStaffing, updateMember, recycleMember, loadModels, loadMemberReminders, cancelMemberReminder, loadWorkerRuns, stopWorker, inspectWorker, onCommitted, onClose, t }: {
   readonly status: AgentTeamClientMemberStatus
+  readonly workspaceId?: string
+  readonly delegatedStaffing?: TeamSidebarProps['delegatedStaffing']
   readonly updateMember: TeamSidebarProps['updateMember']
   readonly recycleMember: TeamSidebarProps['recycleMember']
   readonly loadModels: TeamSidebarProps['loadModels']
@@ -142,6 +145,15 @@ export function AgentEditorDialog({ status, updateMember, recycleMember, loadMod
         <ModelPickerField model={model} onModelChange={choice => { invalidate(); setModel(choice) }} loadModels={loadModels} disabled={saving} t={t} />
       </form>
       {/* Outside the form: a generation swap is its own write, never part of the profile save. */}
+      {delegatedStaffing !== undefined && (
+        <MemberDelegatedStaffingSection
+          memberId={memberId}
+          handle={status.member.handle}
+          workspaceId={workspaceId ?? status.member.workspaceId}
+          face={delegatedStaffing}
+          disabled={saving}
+        />
+      )}
       <MemberRecycleSection status={status} recycleMember={recycleMember} disabled={saving} t={t} />
       {/* Outside the form: a reminder withdrawal is its own write, never part of the profile save. */}
       <MemberRemindersSection
