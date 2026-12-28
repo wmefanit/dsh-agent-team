@@ -172,6 +172,7 @@ export async function createClientBench(options?: ClientTestBenchOptions) {
         leaveWorkspace: projectsAndMembers.leaveWorkspace,
         addMember: projectsAndMembers.addMember,
         createEphemeralMember: projectsAndMembers.createEphemeralMember,
+        setMemberEphemeral: projectsAndMembers.setMemberEphemeral,
         toolCatalog: settingsAndSubscriptions.toolCatalog,
         managerSession,
         newManagerSession,

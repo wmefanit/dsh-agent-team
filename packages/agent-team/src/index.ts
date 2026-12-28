@@ -99,6 +99,8 @@ import type {
   AgentTeamAddMemberRequest,
   AgentTeamAddMemberResult,
   AgentTeamCreateEphemeralMemberRequest,
+  AgentTeamSetMemberEphemeralRequest,
+  AgentTeamSetMemberEphemeralResult,
   AgentTeamCreateEphemeralMemberResult,
   AgentTeamAgentMember,
   AgentTeamAgentMemberStatus,
@@ -971,6 +973,10 @@ export default class AgentTeam extends TypertRemoteService {
       await this.contextManagement.whenSettled(member.memberId)
       return this.handles.has(member.memberId) ? undefined : new Error('the Member is changing generation and the swap has not finished; the message stays durable in its Inbox')
     }
+    if (this.needsEphemeralShift(member)) {
+      await this.applyEphemeralShift(member)
+      return undefined
+    }
     return this.recycleColdGeneration(member, agent)
   }
   /** Current human display name; the single source for team_view and @ matching. */
@@ -1797,7 +1803,7 @@ export default class AgentTeam extends TypertRemoteService {
       .filter(status => {
         const scope = this.ephemeralStore?.get(status.member.memberId)
         if (scope === undefined) return true
-        if (request.threadRef !== undefined && scope.threadRef !== request.threadRef) return false
+        if (request.threadRef !== undefined && scope.threadRef !== undefined && scope.threadRef !== request.threadRef) return false
         const archived = scope.archivedAt !== undefined || status.member.state === 'archived' || status.member.state === 'inactive'
         return !archived || request.includeArchivedEphemeral === true
       })
@@ -1993,7 +1999,9 @@ export default class AgentTeam extends TypertRemoteService {
   /** Create a durable Member and atomically grant its declared initial Projects. */
   @Remote('addMember')
   async addMember(request: AgentTeamAddMemberRequest): Promise<AgentTeamAddMemberResult> {
-    return this.addMemberInternal(request, {})
+    return this.addMemberInternal(request, request.ephemeral === true
+      ? { ephemeral: { baseHandle: this.ephemeralBaseHandleOf(request.handle) } }
+      : {})
   }
 
   /**
@@ -2008,8 +2016,9 @@ export default class AgentTeam extends TypertRemoteService {
       readonly modelValidated?: boolean
       readonly authorize?: () => void
       readonly ephemeral?: {
-        readonly threadRef: AgentTeamThreadRef
-        readonly projectRef: AgentTeamProjectRef
+        /** Absent makes the new Member a Member-wide temporary (the Human's switch). */
+        readonly threadRef?: AgentTeamThreadRef
+        readonly projectRef?: AgentTeamProjectRef
         readonly sourceMemberId?: AgentTeamMemberId
         readonly templateId?: string
         readonly baseHandle: string
@@ -2052,8 +2061,8 @@ export default class AgentTeam extends TypertRemoteService {
         await this.ephemeralStore.put({
           memberId: stored.memberId,
           workspaceId: stored.workspaceId,
-          threadRef: options.ephemeral.threadRef,
-          projectRef: options.ephemeral.projectRef,
+          ...(options.ephemeral.threadRef === undefined ? {} : { threadRef: options.ephemeral.threadRef }),
+          ...(options.ephemeral.projectRef === undefined ? {} : { projectRef: options.ephemeral.projectRef }),
           ...(options.ephemeral.sourceMemberId === undefined ? {} : { sourceMemberId: options.ephemeral.sourceMemberId }),
           ...(options.ephemeral.templateId === undefined ? {} : { templateId: options.ephemeral.templateId }),
           baseHandle: options.ephemeral.baseHandle,
@@ -2137,6 +2146,86 @@ export default class AgentTeam extends TypertRemoteService {
       },
     })
     return this.ephemeralCreateResult(written)
+  }
+
+  /**
+   * Human switch between an ordinary Member and a Member-wide temporary. The
+   * record lives in the Host sidecar, so the ledger schema and rules version
+   * stay untouched. A Thread temporary keeps its dispatch record and cannot be
+   * switched either way. Turning the switch off forgets the record and
+   * recovers a Member that idle archival had archived.
+   */
+  @Remote('setMemberEphemeral')
+  async setMemberEphemeral(request: AgentTeamSetMemberEphemeralRequest): Promise<AgentTeamSetMemberEphemeralResult> {
+    this.requireAccepting()
+    this.requireWorkspace(request.workspaceId)
+    const ledger = this.requireLedger()
+    const store = this.ephemeralStore
+    if (store === undefined) throw new Error('ephemeral Member store is not ready')
+    const member = ledger.getMember(request.memberId)
+    if (member === undefined || !ledger.participatesIn(member.memberId, request.workspaceId)) {
+      throw new Error(`unknown Member '${request.memberId}' in workspace '${request.workspaceId}'`)
+    }
+    const current = store.get(member.memberId)
+    if (current?.threadRef !== undefined) {
+      throw new Error(`Member '${member.handle}' was dispatched into Thread '${current.threadRef}' and stays a Thread temporary`)
+    }
+    if (request.ephemeral) {
+      if (member.state !== 'enabled') {
+        throw new Error(`Member '${member.handle}' is ${member.state}; only an enabled Member can be made temporary`)
+      }
+      const now = new Date().toISOString()
+      await store.put({
+        memberId: member.memberId,
+        workspaceId: request.workspaceId,
+        baseHandle: this.ephemeralBaseHandleOf(member.handle),
+        createdAt: current?.createdAt ?? now,
+        lastActiveAt: now,
+      })
+      // A temporary that keeps its old conversation is not a temporary: the
+      // switch spends a generation swap so the Member starts from a clean
+      // context. A guard that keeps the generation rolls the record back, so
+      // the switch never claims a clean start it did not get.
+      const swapped = await this.recycleMember({ requestId: request.requestId, workspaceId: request.workspaceId, memberId: member.memberId })
+      if (swapped.outcome !== 'recycled') {
+        await store.remove(member.memberId)
+        throw new Error(`Member '${member.handle}' cannot be made temporary yet: ${swapped.reason ?? 'the generation swap did not run'}`)
+      }
+      return Object.freeze({ memberId: member.memberId, ephemeral: true, recovered: false })
+    }
+    await store.remove(member.memberId)
+    const recovered = member.state === 'archived'
+    if (recovered) {
+      await this.recoverMemberInternal({ requestId: request.requestId, workspaceId: request.workspaceId, memberId: member.memberId }, {})
+    }
+    return Object.freeze({ memberId: member.memberId, ephemeral: false, recovered })
+  }
+
+  /** Whether the Host sidecar records this Member as any kind of temporary. */
+  isEphemeralMember(memberId: AgentTeamMemberId): boolean {
+    return this.ephemeralStore?.get(memberId) !== undefined
+  }
+
+  /**
+   * How one creation request becomes a temporary Member. Absent or false
+   * creates an ordinary Member. With a `threadRef` the new Member is a Thread
+   * temporary named `角色-临时#N`; without one it is a Member-wide temporary
+   * that keeps the caller's handle and can be switched back at any time.
+   */
+  private ephemeralCreateOptions(ledger: AgentTeamLedger, workspaceId: WorkspaceId, handle: string,
+    ephemeral: boolean | undefined, threadRef: AgentTeamThreadRef | undefined): {
+    readonly handle: string
+    readonly options: {
+      readonly ephemeral?: { readonly threadRef?: AgentTeamThreadRef; readonly projectRef?: AgentTeamProjectRef; readonly baseHandle: string }
+    }
+  } {
+    if (ephemeral !== true) return { handle, options: {} }
+    if (threadRef === undefined) return { handle, options: { ephemeral: { baseHandle: this.ephemeralBaseHandleOf(handle) } } }
+    const dispatch = ledger.resolveEphemeralDispatchThread(workspaceId, threadRef)
+    return {
+      handle: this.nextEphemeralHandle(workspaceId, ledger, handle),
+      options: { ephemeral: { threadRef: dispatch.threadRef, projectRef: dispatch.projectRef, baseHandle: handle } },
+    }
   }
 
   private ephemeralCreateResult(written: AgentTeamAddMemberResult): AgentTeamCreateEphemeralMemberResult {
@@ -3900,16 +3989,17 @@ export default class AgentTeam extends TypertRemoteService {
     const description = request.description.trim()
     if (description === '') throw new Error('a Member the manager creates needs a description of its standing')
     await this.assertNewManagerModelRoute(agent, request.requestId, request.model)
+    const ephemeral = this.ephemeralCreateOptions(this.requireLedger(), request.workspaceId, request.handle, request.ephemeral, request.threadRef)
     const written = await write.commit(authorize => this.addMemberInternal({
       requestId: request.requestId,
       workspaceId: request.workspaceId,
-      handle: request.handle,
+      handle: ephemeral.handle,
       description,
       presetId: MEMBER_SESSION_PRESET_ID,
       ...(request.model === undefined ? {} : { model: request.model }),
       ...(request.capabilities === undefined ? {} : { capabilities: request.capabilities }),
       projectRefs: [],
-    }, { modelValidated: true, authorize }))
+    }, { modelValidated: true, authorize, ...ephemeral.options }))
     return Object.freeze({
       requestId: request.requestId,
       outcome: 'committed' as const,
@@ -4223,6 +4313,9 @@ export default class AgentTeam extends TypertRemoteService {
       readonly description: string
       readonly model?: string | undefined
       readonly projectRef?: AgentTeamProjectRef | undefined
+      /** Create a one-off temporary Member; with `threadRef` it is dispatched into that Thread. */
+      readonly ephemeral?: boolean | undefined
+      readonly threadRef?: AgentTeamThreadRef | undefined
     },
   ): Promise<{
     readonly requestId: AgentTeamRequestId
@@ -4231,6 +4324,7 @@ export default class AgentTeam extends TypertRemoteService {
     readonly handle: string
     readonly workspaceId: WorkspaceId
     readonly model: string
+    readonly ephemeral: boolean
   }> {
     const caller = this.authorizeDelegatedStaffing(agent, request.workspaceId, 'create_member')
     const description = request.description.trim()
@@ -4246,19 +4340,20 @@ export default class AgentTeam extends TypertRemoteService {
       ? parseModelRouteString(request.model ?? this.defaultHireModelRoute()) ?? { provider: 'default', model: 'default' }
       : await this.resolveDelegatedHireModel(request.model)
     const authorize = () => { this.authorizeDelegatedStaffing(agent, request.workspaceId, 'create_member') }
+    const ephemeral = this.ephemeralCreateOptions(ledger, request.workspaceId, request.handle, request.ephemeral, request.threadRef)
     const written = await this.addMemberInternal({
       requestId: request.requestId,
       workspaceId: request.workspaceId,
-      handle: request.handle,
+      handle: ephemeral.handle,
       description,
       presetId: MEMBER_SESSION_PRESET_ID,
       model,
       projectRefs: [],
-    }, { modelValidated: true, authorize })
+    }, { modelValidated: true, authorize, ...ephemeral.options })
     const resolvedModel = written.status.member.model === undefined
       ? `${model.provider}/${model.model}`
       : `${written.status.member.model.provider}/${written.status.member.model.model}`
-    if (request.projectRef !== undefined) {
+    if (request.projectRef !== undefined && request.ephemeral !== true) {
       try {
         await this.postMainMessageAs(this.memberReadActor(agent, request.workspaceId), {
           requestId: `${request.requestId}:announce` as AgentTeamRequestId,
@@ -4276,6 +4371,7 @@ export default class AgentTeam extends TypertRemoteService {
       outcome: 'committed' as const,
       memberRef: written.status.member.memberId,
       handle: written.status.member.handle,
+      ephemeral: request.ephemeral === true,
       workspaceId: request.workspaceId,
       model: resolvedModel,
     })
@@ -7885,13 +7981,14 @@ export default class AgentTeam extends TypertRemoteService {
       this.ctx.logger.debug(`agent-team: Team Inbox notice not attempted for ${this.memberScope(member.memberId, agent.id)} cause ${this.notificationCauseText(cause)}: the Member is ${member.state}`)
       return
     }
+    this.adoptEphemeralThread(member)
     const events = agent.status === 'idle' ? logEventsOf(agent) : undefined
     // A certain swap (the oversize ceiling needs no measurement) must run the
     // wake gate exactly like a generation that still needs pricing: both are
     // decided before anything is delivered into the Session they retire.
     const cheapAction = this.wakePlan(events).action
     const atWake = agent.status === 'idle' && (this.contextManagement.isTransitioning(member.memberId)
-      || cheapAction === 'measure-context' || cheapAction === 'recycle')
+      || cheapAction === 'measure-context' || cheapAction === 'recycle' || this.needsEphemeralShift(member))
     if (atWake) {
       void this.notifyMemberAtWake(member.memberId, agent, cause, sequenced)
       return
@@ -7900,6 +7997,86 @@ export default class AgentTeam extends TypertRemoteService {
     // the successor's rederived Inbox carries these same durable facts.
     if (this.contextManagement.isTransitioning(member.memberId)) return
     this.deliverInboxNotice(agent, member, cause, sequenced)
+  }
+
+  /** Whether a Member-wide temporary must start its next wake from a clean context. */
+  private needsEphemeralShift(member: AgentTeamAgentMember): boolean {
+    const store = this.ephemeralStore
+    const scope = store?.get(member.memberId)
+    if (store === undefined || scope === undefined || scope.threadRef !== undefined || scope.archivedAt !== undefined) return false
+    // No Thread worked yet means the generation is already clean (the switch or
+    // the creation spent that swap), so the first wake adopts its Thread instead.
+    if (scope.lastThreadRef === undefined) return false
+    const newest = this.newestNotifiedThread(member.memberId)
+    return newest !== undefined && newest !== scope.lastThreadRef
+  }
+
+  /**
+   * A Member-wide temporary that has not worked a Thread yet records the Thread it is
+   * woken for. Its context is already clean, so this wake spends no swap; every later
+   * wake for another Thread resets the context through the wake gate.
+   */
+  private adoptEphemeralThread(member: AgentTeamAgentMember): void {
+    const store = this.ephemeralStore
+    const scope = store?.get(member.memberId)
+    if (store === undefined || scope === undefined || scope.threadRef !== undefined || scope.archivedAt !== undefined || scope.lastThreadRef !== undefined) return
+    const threadRef = this.newestNotifiedThread(member.memberId)
+    if (threadRef === undefined) return
+    try {
+      void this.enqueueLifecycle(member.memberId, async () => {
+        const current = store.get(member.memberId)
+        if (current === undefined || current.threadRef !== undefined || current.archivedAt !== undefined || current.lastThreadRef !== undefined) return
+        await store.put({ ...current, lastThreadRef: threadRef })
+      }).catch((error: unknown) => {
+        this.ctx.logger.warn(`agent-team: could not record the Thread temporary Member '${member.handle}' was woken for: ${failureMessage(error)}`)
+      })
+    } catch {
+      // The Host stopped accepting; a later wake records the Thread.
+    }
+  }
+
+  /** The Thread carrying the newest unread fact for a Member, or undefined when it has none. */
+  private newestNotifiedThread(memberId: AgentTeamMemberId): AgentTeamThreadRef | undefined {
+    let newest: AgentTeamThreadRef | undefined
+    let newestSequence = -1
+    for (const { item } of this.requireLedger().notificationSnapshot(memberId).threads) {
+      if (item.newestSequence > newestSequence) {
+        newestSequence = item.newestSequence
+        newest = item.thread.threadRef
+      }
+    }
+    return newest
+  }
+
+  /**
+   * A Member-wide temporary woken for a Thread other than the one it last worked in starts
+   * that Thread from a clean context: the wake gate spends one generation swap here, and the
+   * successor rederives the same durable facts. The shift is recorded before the swap so the
+   * successor cannot start a second reset, and dropped again when the swap did not run, so a
+   * later idle wake retries it instead of losing it.
+   */
+  private async applyEphemeralShift(member: AgentTeamAgentMember): Promise<void> {
+    const store = this.ephemeralStore
+    const scope = store?.get(member.memberId)
+    if (store === undefined || scope === undefined || scope.threadRef !== undefined || scope.archivedAt !== undefined) return
+    if (scope.lastThreadRef === undefined) return
+    const threadRef = this.newestNotifiedThread(member.memberId)
+    if (threadRef === undefined || threadRef === scope.lastThreadRef) return
+    const memberId = member.memberId
+    try {
+      await store.put({ ...scope, lastThreadRef: threadRef })
+      const swapped = await this.recycleMember({ requestId: `ephemeral-thread-${randomUUID()}` as AgentTeamRequestId, workspaceId: member.workspaceId, memberId })
+      if (swapped.outcome === 'recycled') return
+      this.ctx.logger.warn(`agent-team: temporary Member '${member.handle}' kept its context for Thread '${threadRef}': ${swapped.reason ?? 'the generation swap did not run'}`)
+      await store.put(scope)
+    } catch (error) {
+      this.ctx.logger.warn(`agent-team: could not reset temporary Member '${memberId}' for Thread '${threadRef}': ${failureMessage(error)}`)
+      try {
+        await store.put(scope)
+      } catch {
+        // The shift stays unrecorded; the next idle wake retries the reset.
+      }
+    }
   }
 
   private async notifyMemberAtWake(memberId: AgentTeamMemberId, agent: Agent, cause: NotificationCause, sequenced: boolean): Promise<void> {

@@ -10,7 +10,7 @@ const requestId = (agentId: string, callId: string): string => `staffing:${agent
  */
 export const teamStaffing = defineTool({
   name: 'team_staffing',
-  description: 'Perform delegated staffing actions strictly inside the Workspaces the Host authorized for you: create_member (hire a new Team Member directly into an authorized Workspace using the panel default model unless overridden for this call only), join_workspace (add an existing Member to an authorized Workspace without changing its model or other Workspace roles), or set_project_owner (add or update an Agent owner on a Project inside an authorized Workspace; removing owners, archiving Members, and editing staffing grants are forbidden).',
+  description: 'Perform delegated staffing actions strictly inside the Workspaces the Host authorized for you: create_member (hire a new Team Member directly into an authorized Workspace using the panel default model unless overridden for this call only), join_workspace (add an existing Member to an authorized Workspace without changing its model or other Workspace roles), or set_project_owner (add or update an Agent owner on a Project inside an authorized Workspace; removing owners, archiving Members, and editing staffing grants are forbidden). create_member with ephemeral hires a one-off temporary Member instead of a permanent one: it has no private memory, receives no Main stream broadcast, and is archived after the idle window.',
   parameters: {
     action: {
       type: 'string',
@@ -34,6 +34,14 @@ export const teamStaffing = defineTool({
     model: {
       type: 'string',
       description: 'create_member only (optional): one-off provider/model route override for this hire only. Never modifies the panel default model.',
+    },
+    ephemeral: {
+      type: 'boolean',
+      description: 'create_member only: hire a one-off temporary Member. With threadRef it is dispatched into that Thread as 角色-临时#N; without one it is a Member-wide temporary the Human can switch back to permanent.',
+    },
+    threadRef: {
+      type: 'string',
+      description: 'create_member only, with ephemeral: the existing Thread (thread:...) the temporary is dispatched into. Omit for a Member-wide temporary.',
     },
     memberRef: {
       type: 'string',
@@ -71,6 +79,7 @@ export const teamStaffing = defineTool({
         model: { type: 'string' },
         projectRef: { type: 'string' },
         mode: { type: 'string' },
+        ephemeral: { type: 'boolean' },
         responsibility: { type: 'string' },
       },
     } as const,
@@ -84,6 +93,7 @@ export const teamStaffing = defineTool({
         ...(value.model === undefined ? [] : [`model: ${value.model}`]),
         ...(value.projectRef === undefined ? [] : [`projectRef: ${value.projectRef}`]),
         ...(value.mode === undefined ? [] : [`mode: ${value.mode}`]),
+        ...(value.ephemeral === undefined ? [] : [`ephemeral: ${value.ephemeral}`]),
         ...(value.responsibility === undefined || value.responsibility === '' ? [] : [`responsibility: ${value.responsibility}`]),
       ]
       return [{ type: 'text', text: lines.join('\n') }]
@@ -110,6 +120,10 @@ export const teamStaffing = defineTool({
       const projectRef = typeof args.projectRef === 'string' && args.projectRef.trim() !== ''
         ? args.projectRef.trim() as NonNullable<Parameters<typeof host.staffingCreateMemberForAgent>[1]['projectRef']>
         : undefined
+      const ephemeral = args.ephemeral === true
+      const threadRef = typeof args.threadRef === 'string' && args.threadRef.trim() !== ''
+        ? args.threadRef.trim() as NonNullable<Parameters<typeof host.staffingCreateMemberForAgent>[1]['threadRef']>
+        : undefined
       const res = await host.staffingCreateMemberForAgent(agent, {
         requestId: id,
         workspaceId,
@@ -117,6 +131,8 @@ export const teamStaffing = defineTool({
         description: args.description.trim(),
         ...(model === undefined ? {} : { model }),
         ...(projectRef === undefined ? {} : { projectRef }),
+        ...(ephemeral ? { ephemeral: true } : {}),
+        ...(threadRef === undefined ? {} : { threadRef }),
       })
       return {
         requestId: String(res.requestId),
@@ -126,6 +142,7 @@ export const teamStaffing = defineTool({
         memberRef: String(res.memberRef),
         handle: res.handle,
         model: res.model,
+        ephemeral: res.ephemeral,
       }
     }
     if (args.action === 'join_workspace') {

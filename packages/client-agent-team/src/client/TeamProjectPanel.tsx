@@ -122,7 +122,7 @@ export function TeamProjectPanel({ surface, workspaceId, projectRef, threadRef, 
   } = controller
   const followerIds = followerObservation.ids
   const composerMembers = useMemo(
-    () => members.filter(status => status.ephemeral === undefined || (status.ephemeral.threadRef === threadRef && status.ephemeral.archivedAt === undefined)),
+    () => members.filter(status => status.ephemeral === undefined || status.ephemeral.archivedAt === undefined && (status.ephemeral.threadRef === undefined || status.ephemeral.threadRef === threadRef)),
     [members, threadRef],
   )
   const dispatchEphemeral = async (spec: AgentTeamEphemeralDispatchSpec): Promise<void> => {

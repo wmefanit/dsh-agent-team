@@ -8,8 +8,9 @@ import type {
 } from '@contexera/dsh-agent-team/types'
 
 interface EphemeralScopeLike {
-  readonly threadRef: string
-  readonly projectRef: string
+  readonly threadRef?: string
+  readonly projectRef?: string
+  readonly lastThreadRef?: string
   readonly sourceMemberId?: string
   readonly templateId?: string
   readonly baseHandle: string
@@ -135,7 +136,7 @@ export function createProjectsAndMembersDouble(options?: { readonly initialProje
       if (request.workspaceId !== undefined && !entry.workspaceIds.includes(request.workspaceId)) return false
       const scope = entry.ephemeral
       if (scope === undefined) return true
-      if (request.threadRef !== undefined && scope.threadRef !== request.threadRef) return false
+      if (request.threadRef !== undefined && scope.threadRef !== undefined && scope.threadRef !== request.threadRef) return false
       const archived = scope.archivedAt !== undefined || entry.member.state === 'archived' || entry.member.state === 'inactive'
       return !archived || request.includeArchivedEphemeral === true
     }),
@@ -155,6 +156,23 @@ export function createProjectsAndMembersDouble(options?: { readonly initialProje
       ok: true as const,
       value: { receipt: {}, status: entry, workspaceIds: entry.workspaceIds },
     }
+  })
+
+  const setMemberEphemeral = vi.fn(async (request: { requestId?: string; workspaceId?: string; memberId: string; ephemeral: boolean }) => {
+    const entry = memberRows.find(row => row.member.memberId === request.memberId)
+    if (entry === undefined) return { ok: false as const, error: { message: `unknown Member '${request.memberId}'` } }
+    const recovered = !request.ephemeral && entry.ephemeral?.archivedAt !== undefined
+    if (request.ephemeral) {
+      entry.ephemeral = { baseHandle: entry.member.handle, createdAt: EPHEMERAL_AT, lastActiveAt: EPHEMERAL_AT }
+    } else {
+      delete entry.ephemeral
+      if (recovered) {
+        entry.member.state = 'enabled'
+        entry.availability = 'active'
+        entry.presence = 'available'
+      }
+    }
+    return { ok: true as const, value: { memberId: request.memberId, ephemeral: request.ephemeral, recovered } }
   })
 
   const joinWorkspace = vi.fn(async (request: { memberId: string; workspaceId: string }) => {
@@ -335,6 +353,7 @@ export function createProjectsAndMembersDouble(options?: { readonly initialProje
     status,
     seedEphemeralMember,
     createEphemeralMember,
+    setMemberEphemeral,
     members,
     joinWorkspace,
     leaveWorkspace,
