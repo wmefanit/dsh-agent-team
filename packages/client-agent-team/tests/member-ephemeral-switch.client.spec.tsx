@@ -28,10 +28,16 @@ async function editorFor(b: Bench, handle: string): Promise<HTMLElement> {
   return b.view.queryByRole('dialog', { name: '编辑 Agent' }) ?? await openAgentEditor(b, handle)
 }
 
+/** The switch lives in the dialog's "Access & maintenance" tab. */
+function openAccessTab(editor: HTMLElement): void {
+  fireEvent.click(within(editor).getByRole('tab', { name: '权限与维护' }))
+}
+
 describe('设为临时工开关', () => {
   it('编辑 Agent：开启即清空上下文，关闭转回常驻', async () => {
     const b = await enterTeam()
     const editor = await openAgentEditor(b, 'builder')
+    openAccessTab(editor)
     const toggle = within(editor).getByRole('switch', { name: SWITCH })
     expect(toggle.getAttribute('aria-checked')).toBe('false')
     expect(within(editor).getByText(/开启将立即清空当前上下文/)).toBeTruthy()
@@ -54,6 +60,7 @@ describe('设为临时工开关', () => {
   it('运行中被拒：显示真实原因，开关不翻转', async () => {
     const b = await enterTeam()
     const editor = await openAgentEditor(b, 'builder')
+    openAccessTab(editor)
     failNext(b.setMemberEphemeral, '成员正在运行，空闲后再切换')
     fireEvent.click(within(editor).getByRole('switch', { name: SWITCH }))
     const reason = await within(editor).findByText('成员正在运行，空闲后再切换')
@@ -65,6 +72,7 @@ describe('设为临时工开关', () => {
     const b = await enterTeam(bench => { bench.seedEphemeralMember({ handle: '审查员-临时#1', threadRef: 'thread:1', projectRef: 'project:engineering' }) })
     await b.view.findByText('审查员-临时#1')
     const editor = await openAgentEditor(b, '审查员-临时#1')
+    openAccessTab(editor)
     expect(within(editor).getByText(/不提供开关/)).toBeTruthy()
     expect(within(editor).queryByRole('switch', { name: SWITCH })).toBeNull()
   })

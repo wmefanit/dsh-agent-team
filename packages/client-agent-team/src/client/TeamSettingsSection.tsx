@@ -14,6 +14,8 @@ import type { TeamConfigFace, WorkerConfigFace, WakeRecycleConfigFace, MissingRe
 import { ContextSettings, WorkerSettings, WakeRecycleSettings, MissingReportNudgeSettings } from './TeamConfigurationSettings.tsx'
 import { HumanProfileSettings } from './HumanProfileSettings.tsx'
 import { ChatStyleSettings } from './ChatStyleSettings.tsx'
+import { WorkspaceRulesSettings } from './WorkspaceRulesSettings.tsx'
+import type { TeamWorkspaceRulesFace } from './workspace-rules.ts'
 import css from './team-settings.module.css'
 
 export interface TeamSettingsInjected {
@@ -36,6 +38,8 @@ export interface TeamSettingsInjected {
   /** The profile-wide exact tool-name grants; absent when either Remote is. */
   extraToolGrants?: ExtraToolGrantsFace | undefined
   delegatedStaffing?: DelegatedStaffingFace | undefined
+  /** The Workspace `rules.md` editor; absent when the Remote is unavailable. */
+  workspaceRules?: TeamWorkspaceRulesFace | undefined
 }
 
 export type TeamSettingsProps =
@@ -63,6 +67,10 @@ export function TeamSettingsSection(props: TeamSettingsProps) {
       {props.extraToolGrants && <ExtraToolGrantsSettings t={t} face={props.extraToolGrants} />}
       {props.delegatedStaffing && <DelegatedStaffingSettings t={t} face={props.delegatedStaffing} />}
       {props.workerConfig && <WorkerSettings t={t} face={props.workerConfig} />}
+    </div>}
+    {props.workspaceRules && <div>
+      <h3 className={css.category}>{t('rulesCategory')}</h3>
+      <WorkspaceRulesSettings face={props.workspaceRules} t={t} />
     </div>}
     <div className={css.environment}>
       <EnvironmentCheck t={t} environment={props.environment} />

@@ -18,6 +18,7 @@ export function TeamProjectCreateDialog({ open, name, description, mutating, err
 }) {
   return <TeamEditorDialog
     open={open}
+    wide
     onClose={onClose}
     title={t('addProject')}
     busy={mutating}

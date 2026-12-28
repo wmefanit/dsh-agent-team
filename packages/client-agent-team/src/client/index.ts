@@ -71,6 +71,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { TeamSettingsSection } from './TeamSettingsSection.tsx'
+import { createWorkspaceRulesFace } from './workspace-rules.ts'
 import {
   TeamConfigController, WorkerConfigController, WakeRecycleConfigController, MissingReportNudgeConfigController,
   teamConfigScope, workerConfigScope, wakeRecycleConfigScope, missingReportNudgeConfigScope, type TeamConfigSection,
@@ -523,6 +524,10 @@ function prepareTeamSettings(ctx: ClientContext) {
     load: () => ctx.remote.agentTeam.sidebarOrder({}),
     save: request => ctx.remote.agentTeam.setSidebarOrder(request),
   })
+  const workspaceRules = createWorkspaceRulesFace(ctx.workspaces.list, {
+    load: workspaceId => ctx.remote.agentTeam.getWorkspaceRules({ workspaceId }),
+    save: request => ctx.remote.agentTeam.setWorkspaceRules(request),
+  })
   const environment = new TeamEnvironmentCheck({
     loadEnvironment: () => ctx.remote.agentTeam.environment({}),
   })
@@ -572,6 +577,7 @@ function prepareTeamSettings(ctx: ClientContext) {
       missingReportNudgeConfig,
       extraToolGrants,
       delegatedStaffing,
+      workspaceRules,
       saveName: async (name: string) => humanProfileWriter.setName(name, await currentSettingsFence()),
       uploadAvatar: async (file: File) => {
         const expectedFence = await currentSettingsFence()

@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import type { AgentTeamClientMemberStatus, AgentTeamMemberId, AgentTeamProject } from '@contexera/dsh-agent-team/types'
-import { Button, IconArchiveOutlineRegular, IconEditOutlineRegular, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, IconArchiveOutlineRegular, IconEditOutlineRegular, Modal, SegmentedTabs, type SegmentedTab } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TeamSidebarProps } from './slots.ts'
 import { mintRequestId } from './requests.ts'
 import { TeamProjectOwners } from './TeamProjectOwners.tsx'
@@ -106,6 +106,14 @@ export function ProjectRow({ project, members, ownerIds, responsibilities, addPr
   )
 }
 
+type ProjectEditorTab = 'profile' | 'owners'
+
+/**
+ * The edit-Project dialog: "Project profile" holds the name and description
+ * form saved by the footer's "Save profile"; "Owners & responsibilities" holds
+ * the two-pane owner editor with its own independent save. Later 1.0 sections
+ * append a tab here and a matching panel below.
+ */
 function ProjectEditorDialog({ project, members, ownerIds, responsibilities, addProjectOwner, removeProjectOwner, updateProjectOwner, humanIdentity, updateProject, onCommitted, onClose, t }: {
   readonly project: AgentTeamProject
   readonly members: readonly AgentTeamClientMemberStatus[]
@@ -120,6 +128,7 @@ function ProjectEditorDialog({ project, members, ownerIds, responsibilities, add
   readonly onClose: () => void
   readonly t: TeamSidebarProps['t']
 }) {
+  const [tab, setTab] = useState<ProjectEditorTab>('profile')
   const [name, setName] = useState(project.name)
   const [description, setDescription] = useState(project.description)
   const { saving, error, save, invalidate } = useEditDialogSave({
@@ -143,35 +152,48 @@ function ProjectEditorDialog({ project, members, ownerIds, responsibilities, add
       description: normalizedDescription,
     })
   }
+  const tabs: readonly [SegmentedTab<ProjectEditorTab>, ...SegmentedTab<ProjectEditorTab>[]] = [
+    { value: 'profile', label: t('projectTabProfile'), id: 'team-project-tab-profile', panelId: 'team-project-tab-profile-panel' },
+    { value: 'owners', label: t('projectTabOwners'), id: 'team-project-tab-owners', panelId: 'team-project-tab-owners-panel' },
+  ]
 
   return (
     <TeamEditorDialog
       open
+      wide
       onClose={onClose}
       title={t('editProject')}
       subject={`# ${project.name}`}
       busy={saving}
       error={error}
       t={t}
-      submit={<Button type="submit" form="team-project-edit-form" variant="primary" disabled={saving || !dirty || name.trim() === ''}>{saving ? t('editSaving') : t('editSave')}</Button>}
+      tabs={<SegmentedTabs items={tabs} value={tab} onChange={setTab} label={t('projectTabsLabel')} />}
+      submit={tab === 'profile'
+        ? <Button type="submit" form="team-project-edit-form" variant="primary" disabled={saving || !dirty || name.trim() === ''}>{saving ? t('editSaving') : t('saveProfile')}</Button>
+        : undefined}
     >
-      <form id="team-project-edit-form" className={createCss.form} onSubmit={event => { void submit(event) }}>
-        <TeamEditorFields kind="project" name={name} description={description} disabled={saving} t={t}
-          onNameChange={value => { setName(value); invalidate() }}
-          onDescriptionChange={value => { setDescription(value); invalidate() }} />
-      </form>
-      <TeamProjectOwners
-        project={project}
-        members={members}
-        ownerIds={ownerIds}
-        responsibilities={responsibilities}
-        addProjectOwner={addProjectOwner}
-        removeProjectOwner={removeProjectOwner}
-        updateProjectOwner={updateProjectOwner}
-        humanIdentity={humanIdentity}
-        onCommitted={onCommitted}
-        t={t}
-      />
+      <div role="tabpanel" id="team-project-tab-profile-panel" aria-labelledby="team-project-tab-profile" hidden={tab !== 'profile'}>
+        <form id="team-project-edit-form" className={createCss.form} onSubmit={event => { void submit(event) }}>
+          <TeamEditorFields kind="project" name={name} description={description} disabled={saving} t={t}
+            onNameChange={value => { setName(value); invalidate() }}
+            onDescriptionChange={value => { setDescription(value); invalidate() }} />
+          <p className={createCss.notice} data-team-project-profile-hint>{t('projectProfileSaveHint')}</p>
+        </form>
+      </div>
+      <div role="tabpanel" id="team-project-tab-owners-panel" aria-labelledby="team-project-tab-owners" hidden={tab !== 'owners'}>
+        <TeamProjectOwners
+          project={project}
+          members={members}
+          ownerIds={ownerIds}
+          responsibilities={responsibilities}
+          addProjectOwner={addProjectOwner}
+          removeProjectOwner={removeProjectOwner}
+          updateProjectOwner={updateProjectOwner}
+          humanIdentity={humanIdentity}
+          onCommitted={onCommitted}
+          t={t}
+        />
+      </div>
     </TeamEditorDialog>
   )
 }

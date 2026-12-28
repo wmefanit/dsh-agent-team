@@ -48,13 +48,15 @@ interface WorkerRunOutcome {
  * cleanup. A failed stop keeps its row and its sentence across refreshes rather
  * than disappearing into a shorter list.
  */
-export function MemberWorkerRunsSection({ workspaceId, memberId, loadWorkerRuns, stopWorker, inspectWorker, disabled, t }: {
+export function MemberWorkerRunsSection({ workspaceId, memberId, loadWorkerRuns, stopWorker, inspectWorker, disabled, onCount, t }: {
   readonly workspaceId: WorkspaceId
   readonly memberId: AgentTeamClientMemberStatus['member']['memberId']
   readonly loadWorkerRuns: TeamSidebarProps['loadWorkerRuns']
   readonly stopWorker: TeamSidebarProps['stopWorker']
   readonly inspectWorker: TeamSidebarProps['inspectWorker']
   readonly disabled: boolean
+  /** Reports how many Worker runs the section lists, so the editor's tab badge can show it. */
+  readonly onCount?: ((count: number) => void) | undefined
   readonly t: TeamSidebarProps['t']
 }) {
   const [runs, setRuns] = useState<readonly AgentTeamWorkerRunView[]>()
@@ -64,6 +66,10 @@ export function MemberWorkerRunsSection({ workspaceId, memberId, loadWorkerRuns,
   const [outcomes, setOutcomes] = useState<ReadonlyMap<string, WorkerRunOutcome>>(() => new Map())
   const [report, setReport] = useState<WorkerReportState>()
   const headingId = useId()
+  const listedCount = runs?.length
+  useEffect(() => {
+    if (listedCount !== undefined) onCount?.(listedCount)
+  }, [listedCount, onCount])
   // A read that answers after the surface moved on is not the answer to show:
   // each open bumps its generation, and only the current one lands.
   const reportGeneration = useRef(0)

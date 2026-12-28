@@ -22,12 +22,14 @@ function reminderTimingText(view: AgentTeamMemberReminderView, t: TeamSidebarPro
  * a reminder has exactly one recipient, and only that Member creates its own. Every write re-reads
  * the list, so the rows are never an optimistic guess at what the Host stored.
  */
-export function MemberRemindersSection({ workspaceId, memberId, loadMemberReminders, cancelMemberReminder, disabled, t }: {
+export function MemberRemindersSection({ workspaceId, memberId, loadMemberReminders, cancelMemberReminder, disabled, onCount, t }: {
   readonly workspaceId: WorkspaceId
   readonly memberId: AgentTeamClientMemberStatus['member']['memberId']
   readonly loadMemberReminders: TeamSidebarProps['loadMemberReminders']
   readonly cancelMemberReminder: TeamSidebarProps['cancelMemberReminder']
   readonly disabled: boolean
+  /** Reports how many reminders can still fire, so the editor's tab badge can show it. */
+  readonly onCount?: ((count: number) => void) | undefined
   readonly t: TeamSidebarProps['t']
 }) {
   const [reminders, setReminders] = useState<readonly AgentTeamMemberReminderView[]>()
@@ -79,6 +81,10 @@ export function MemberRemindersSection({ workspaceId, memberId, loadMemberRemind
   // The ledger keeps a reminder after it fires or is withdrawn, but Member detail is a
   // management surface: a row that can no longer fire has nothing left to manage.
   const manageable = reminders?.filter(view => view.reminder.state === 'active')
+  const manageableCount = manageable?.length
+  useEffect(() => {
+    if (manageableCount !== undefined) onCount?.(manageableCount)
+  }, [manageableCount, onCount])
   const headingId = useId()
   return (
     <div className={createCss.section} role="group" aria-labelledby={headingId} data-team-member-reminders>

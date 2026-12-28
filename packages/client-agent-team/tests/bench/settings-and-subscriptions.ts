@@ -151,6 +151,46 @@ export function createSettingsAndSubscriptionsDouble(options?: {
     return { ok: true as const, value: settingsView() }
   })
   const toolCatalog = vi.fn(async () => ({ ok: true as const, value: { names: [] as string[] } }))
+  // Workspace rules: one in-memory file per Workspace, with the Host's 8 KiB
+  // budget and digest fence so the settings editor exercises the same refusals.
+  const RULES_MAX_BYTES = 8 * 1024
+  let workspaceRulesDigest = 1
+  const workspaceRules = new Map<string, { readonly text: string; readonly digest: string; readonly exists: boolean }>()
+  let workspaceRulesLoadFailure: string | undefined
+  let workspaceRulesSaveFailure: string | undefined
+  const workspaceRulesDocument = (workspaceId: string) => {
+    const stored = workspaceRules.get(workspaceId)
+    const text = stored?.text ?? ''
+    return {
+      text,
+      byteSize: new TextEncoder().encode(text).length,
+      maxBytes: RULES_MAX_BYTES,
+      exists: stored?.exists ?? false,
+      digest: stored?.digest ?? 'absent',
+    }
+  }
+  const getWorkspaceRules = vi.fn(async (request: { workspaceId: string }) => workspaceRulesLoadFailure === undefined
+    ? { ok: true as const, value: workspaceRulesDocument(request.workspaceId) }
+    : { ok: false as const, error: { message: workspaceRulesLoadFailure } })
+  const setWorkspaceRules = vi.fn(async (request: { workspaceId: string; text: string; expectedDigest?: string | undefined }) => {
+    if (workspaceRulesSaveFailure !== undefined) return { ok: false as const, error: { message: workspaceRulesSaveFailure } }
+    const current = workspaceRulesDocument(request.workspaceId)
+    if (request.expectedDigest !== undefined && request.expectedDigest !== current.digest) {
+      return { ok: false as const, error: { message: 'the Workspace rules file changed since it was read', code: 'team/workspace-rules-conflict', details: { digest: current.digest } } }
+    }
+    const byteSize = new TextEncoder().encode(request.text).length
+    if (byteSize > RULES_MAX_BYTES) {
+      return { ok: false as const, error: { message: 'Workspace rules are over budget', code: 'team/workspace-rules-too-large', details: { byteSize, maxBytes: RULES_MAX_BYTES } } }
+    }
+    workspaceRules.set(request.workspaceId, { text: request.text, digest: `digest-${workspaceRulesDigest++}`, exists: true })
+    return { ok: true as const, value: workspaceRulesDocument(request.workspaceId) }
+  })
+  const seedWorkspaceRules = (workspaceId: string, text: string): void => {
+    workspaceRules.set(workspaceId, { text, digest: `digest-${workspaceRulesDigest++}`, exists: true })
+  }
+  const failWorkspaceRulesLoad = (message?: string): void => { workspaceRulesLoadFailure = message }
+  const failWorkspaceRulesSave = (message?: string): void => { workspaceRulesSaveFailure = message }
+
 
   return {
     humanProfile,
@@ -167,6 +207,11 @@ export function createSettingsAndSubscriptionsDouble(options?: {
     settingsDescribe,
     settingsMutate,
     toolCatalog,
+    getWorkspaceRules,
+    setWorkspaceRules,
+    seedWorkspaceRules,
+    failWorkspaceRulesLoad,
+    failWorkspaceRulesSave,
     loadSubscriptions,
     loadSubscriptionLogs,
     testSubscriptionDraft,

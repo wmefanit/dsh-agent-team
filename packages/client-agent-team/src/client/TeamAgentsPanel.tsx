@@ -290,6 +290,7 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
     <div className={css.panel}>
       <TeamEditorDialog
         open={formOpen}
+        wide
         onClose={closeForm}
         title={t('addAgent')}
         busy={creating}
@@ -310,8 +311,8 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
           <form id="team-agent-create-form" className={createCss.form} onSubmit={submit}>
             <TeamEditorFields kind="agent" name={handle} description={description} disabled={creating} t={t}
               onNameChange={value => { setHandle(value); setRetryRequest(undefined) }}
-              onDescriptionChange={value => { setDescription(value); setRetryRequest(undefined) }} />
-            <ModelPickerField model={model} onModelChange={choice => { setModel(choice); setRetryRequest(undefined) }} loadModels={loadModels} disabled={creating} t={t} />
+              onDescriptionChange={value => { setDescription(value); setRetryRequest(undefined) }}
+              aside={<ModelPickerField model={model} onModelChange={choice => { setModel(choice); setRetryRequest(undefined) }} loadModels={loadModels} disabled={creating} t={t} />} />
             <div className={createCss.section}>
               <Switch checked={ephemeral} label={t('ephemeralSwitchTitle')} disabled={creating}
                 onChange={next => { setEphemeral(next); setRetryRequest(undefined) }} />

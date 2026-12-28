@@ -252,10 +252,10 @@ describe('Team agent surfaces', () => {
     fireEvent.click(await b.view.findByRole('menuitem', { name: '编辑项目' }))
     const editor = b.view.getByRole('dialog', { name: '编辑项目' })
     // Save stays disabled until something actually changes.
-    expect(((within(editor).getByRole('button', { name: '保存' }) as HTMLButtonElement)).disabled).toBe(true)
+    expect(((within(editor).getByRole('button', { name: '保存资料' }) as HTMLButtonElement)).disabled).toBe(true)
     fireEvent.change(within(editor).getByLabelText('名称'), { target: { value: 'platform' } })
-    fireEvent.change(within(editor).getByLabelText(/说明/), { target: { value: 'Infrastructure work' } })
-    fireEvent.click(within(editor).getByRole('button', { name: '保存' }))
+    fireEvent.change(within(editor).getByLabelText('项目说明'), { target: { value: 'Infrastructure work' } })
+    fireEvent.click(within(editor).getByRole('button', { name: '保存资料' }))
     await waitFor(() => { expect(b.updateProject).toHaveBeenCalledWith(expect.objectContaining({
       workspaceId: 'w1', projectRef: 'project:engineering', name: 'platform', description: 'Infrastructure work',
     })) })
@@ -270,7 +270,9 @@ describe('Team agent surfaces', () => {
     expect(await b.view.findByText('# engineering')).toBeTruthy()
     fireEvent.click(b.view.getByRole('button', { name: 'engineering 的操作' }))
     fireEvent.click(await b.view.findByRole('menuitem', { name: '编辑项目' }))
-    return b.view.getByRole('dialog', { name: '编辑项目' })
+    const editor = b.view.getByRole('dialog', { name: '编辑项目' })
+    fireEvent.click(within(editor).getByRole('tab', { name: '负责人与职责' }))
+    return editor
   }
 
   it('grants and withdraws Agent owners non-optimistically beside the fixed Human owner', async () => {
@@ -424,8 +426,8 @@ describe('Team agent surfaces', () => {
     fireEvent.click(within(modelMenu).getByRole('menuitem', { name: 'DeepSeek Reasoner' }))
     await waitFor(() => { expect(modelTrigger.textContent).toContain('DeepSeek Reasoner') })
     fireEvent.change(within(editor).getByLabelText('名称'), { target: { value: 'architect' } })
-    fireEvent.change(within(editor).getByLabelText(/说明/), { target: { value: 'System design owner' } })
-    fireEvent.click(within(editor).getByRole('button', { name: '保存' }))
+    fireEvent.change(within(editor).getByLabelText('员工说明'), { target: { value: 'System design owner' } })
+    fireEvent.click(within(editor).getByRole('button', { name: '保存资料' }))
     await waitFor(() => { expect(b.updateMember).toHaveBeenCalledWith(expect.objectContaining({
       memberId: 'member:builder', handle: 'architect', description: 'System design owner',
       model: { provider: 'deepseek-official', model: 'deepseek-reasoner' },
@@ -435,8 +437,8 @@ describe('Team agent surfaces', () => {
     fireEvent.click(b.view.getByRole('button', { name: 'architect 的操作' }))
     fireEvent.click(await b.view.findByRole('menuitem', { name: '编辑 Agent' }))
     const again = b.view.getByRole('dialog', { name: '编辑 Agent' })
-    fireEvent.change(within(again).getByLabelText(/说明/), { target: { value: 'Updated profile' } })
-    fireEvent.click(within(again).getByRole('button', { name: '保存' }))
+    fireEvent.change(within(again).getByLabelText('员工说明'), { target: { value: 'Updated profile' } })
+    fireEvent.click(within(again).getByRole('button', { name: '保存资料' }))
     await waitFor(() => expect(b.updateMember).toHaveBeenCalledTimes(2))
     expect(b.updateMember.mock.calls[1]![0]).not.toHaveProperty('model')
     fireEvent.keyDown(document, { key: 'Escape' })
@@ -568,8 +570,8 @@ describe('Team agent surfaces', () => {
     expect(within(editor).queryByRole('button', { name: '移除' })).toBeNull()
     expect(within(editor).queryByText(/项目成员/)).toBeNull()
     expect(within(editor).getByLabelText('名称')).toBeTruthy()
-    fireEvent.change(within(editor).getByLabelText(/说明/), { target: { value: 'Edited description' } })
-    fireEvent.click(within(editor).getByRole('button', { name: '保存' }))
+    fireEvent.change(within(editor).getByLabelText('员工说明'), { target: { value: 'Edited description' } })
+    fireEvent.click(within(editor).getByRole('button', { name: '保存资料' }))
     await waitFor(() => { expect(b.updateMember).toHaveBeenCalledWith(expect.objectContaining({
       memberId: 'member:builder', handle: 'builder', description: 'Edited description',
     })) })
@@ -669,7 +671,7 @@ describe('Team member editor partial update payload', () => {
     fireEvent.click(await b.view.findByRole('menuitem', { name: '编辑 Agent' }))
     const editor = b.view.getByRole('dialog', { name: '编辑 Agent' })
     fireEvent.change(within(editor).getByLabelText('名称'), { target: { value: 'architect' } })
-    fireEvent.click(within(editor).getByRole('button', { name: '保存' }))
+    fireEvent.click(within(editor).getByRole('button', { name: '保存资料' }))
     await waitFor(() => { expect(b.updateMember).toHaveBeenCalled() })
     const payload = b.updateMember.mock.calls.at(-1)?.[0] as Record<string, unknown>
     // This record has no route yet, and the Host no longer accepts clearing one, so the edit leaves the field out.

@@ -3,6 +3,8 @@ import { cleanup } from '@testing-library/react'
 import type { SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'
 import type {
   AgentTeamFollowerReason,
+  AgentTeamMemberReminderView,
+  AgentTeamWorkerRunView,
   AgentTeamSubscriptionListEntry,
   AgentTeamSubscriptionLogEntry,
   AgentTeamTask,
@@ -149,6 +151,11 @@ export async function createClientBench(options?: ClientTestBenchOptions) {
       wakeAll: inboxAndStream.wakeAll,
     })
     const settingsAndSubscriptions = createSettingsAndSubscriptionsDouble(options)
+    const memberReminders = vi.fn(async () => ({ ok: true as const, value: [] as readonly AgentTeamMemberReminderView[] }))
+    const cancelMemberReminder = vi.fn(async () => ({ ok: true as const, value: {} as never }))
+    const workerRuns = vi.fn(async () => ({ ok: true as const, value: { runs: [] as readonly AgentTeamWorkerRunView[] } }))
+    const stopWorker = vi.fn(async () => ({ ok: true as const, value: {} as never }))
+    const inspectWorker = vi.fn(async () => ({ ok: true as const, value: {} as never }))
     let currentManagerSessionId = 'manager-session'
     const managerSession = vi.fn(async () => ({ ok: true as const, value: { status: 'ready' as const, sessionId: currentManagerSessionId, workspaceId: 'w1' } }))
     const newManagerSession = vi.fn(async ({ expectedSessionId }: { expectedSessionId: string }) => {
@@ -175,6 +182,13 @@ export async function createClientBench(options?: ClientTestBenchOptions) {
         createEphemeralMember: projectsAndMembers.createEphemeralMember,
         setMemberEphemeral: projectsAndMembers.setMemberEphemeral,
         toolCatalog: settingsAndSubscriptions.toolCatalog,
+        memberReminders,
+        cancelMemberReminder,
+        workerRuns,
+        stopWorker,
+        inspectWorker,
+        getWorkspaceRules: settingsAndSubscriptions.getWorkspaceRules,
+        setWorkspaceRules: settingsAndSubscriptions.setWorkspaceRules,
         managerSession,
         newManagerSession,
         sessionOwnership,
@@ -243,6 +257,11 @@ export async function createClientBench(options?: ClientTestBenchOptions) {
       selectPanel: shell.selectPanel,
       openSession: shell.openSession,
       startSession: shell.startSession,
+      memberReminders,
+      cancelMemberReminder,
+      workerRuns,
+      stopWorker,
+      inspectWorker,
       managerSession,
       newManagerSession,
       sessionOwnership,

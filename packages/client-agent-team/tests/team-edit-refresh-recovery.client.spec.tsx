@@ -47,7 +47,7 @@ describe('Agent and Project edit refresh recovery', () => {
     fireEvent.change(within(editor).getByLabelText('名称'), { target: { value: 'architect' } })
 
     b.members.mockRejectedValueOnce(new Error('roster refresh unavailable'))
-    fireEvent.click(within(editor).getByRole('button', { name: '保存' }))
+    fireEvent.click(within(editor).getByRole('button', { name: '保存资料' }))
 
     await waitFor(() => expect(b.view.queryByRole('dialog', { name: '编辑 Agent' })).toBeNull())
     expect(b.updateMember).toHaveBeenCalledTimes(1)
@@ -69,11 +69,11 @@ describe('Agent and Project edit refresh recovery', () => {
       error: new RemoteError('gateway/bad-request', 'Host refused the edit', {}),
     } as never)
 
-    fireEvent.click(within(editor).getByRole('button', { name: '保存' }))
+    fireEvent.click(within(editor).getByRole('button', { name: '保存资料' }))
     expect((await within(editor).findByText('Host refused the edit')).textContent).toContain('Host refused the edit')
     expect(b.view.getByRole('dialog', { name: '编辑 Agent' })).toBe(editor)
 
-    fireEvent.click(within(editor).getByRole('button', { name: '保存' }))
+    fireEvent.click(within(editor).getByRole('button', { name: '保存资料' }))
     await waitFor(() => expect(b.view.queryByRole('dialog', { name: '编辑 Agent' })).toBeNull())
     expect(b.updateMember.mock.calls[0]![0].requestId).not.toBe(b.updateMember.mock.calls[1]![0].requestId)
   })
@@ -98,11 +98,11 @@ describe('Agent and Project edit refresh recovery', () => {
       return result
     })
 
-    fireEvent.click(within(editor).getByRole('button', { name: '保存' }))
+    fireEvent.click(within(editor).getByRole('button', { name: '保存资料' }))
     expect((await within(editor).findByText('response lost after Host write')).textContent).toContain('response lost after Host write')
     const firstRequestId = b.updateMember.mock.calls[0]![0].requestId
 
-    fireEvent.click(within(editor).getByRole('button', { name: '保存' }))
+    fireEvent.click(within(editor).getByRole('button', { name: '保存资料' }))
     await waitFor(() => expect(b.view.queryByRole('dialog', { name: '编辑 Agent' })).toBeNull())
     expect(b.updateMember.mock.calls[1]![0].requestId).toBe(firstRequestId)
     expect(b.updateMember).toHaveBeenCalledTimes(2)
@@ -133,11 +133,11 @@ describe('Agent and Project edit refresh recovery', () => {
       return result
     })
 
-    fireEvent.click(within(editor).getByRole('button', { name: '保存' }))
+    fireEvent.click(within(editor).getByRole('button', { name: '保存资料' }))
     expect((await within(editor).findByText('response lost after Host write')).textContent).toContain('response lost after Host write')
     const firstRequestId = b.updateMember.mock.calls[0]![0].requestId
 
-    fireEvent.click(within(editor).getByRole('button', { name: '保存' }))
+    fireEvent.click(within(editor).getByRole('button', { name: '保存资料' }))
     await waitFor(() => expect(b.view.queryByRole('dialog', { name: '编辑 Agent' })).toBeNull())
     expect(b.updateMember.mock.calls[1]![0].requestId).toBe(firstRequestId)
     expect(hostWrites).toBe(1)
@@ -156,7 +156,7 @@ describe('Agent and Project edit refresh recovery', () => {
       ok: true,
       value: [...roster.value, b.status('member:fresh', 'w1', 'fresh', 'available')],
     } as never)
-    fireEvent.click(within(editor).getByRole('button', { name: '保存' }))
+    fireEvent.click(within(editor).getByRole('button', { name: '保存资料' }))
 
     await waitFor(() => expect(b.view.queryByRole('dialog', { name: '编辑项目' })).toBeNull())
     const alert = (await b.view.findByText(/Project refresh unavailable/)).closest<HTMLElement>('[role="alert"]')!
@@ -174,7 +174,7 @@ describe('Agent and Project edit refresh recovery', () => {
     fireEvent.change(within(editor).getByLabelText('名称'), { target: { value: 'platform' } })
 
     b.members.mockResolvedValueOnce({ ok: false, error: { message: 'Member refresh unavailable' } } as never)
-    fireEvent.click(within(editor).getByRole('button', { name: '保存' }))
+    fireEvent.click(within(editor).getByRole('button', { name: '保存资料' }))
 
     await waitFor(() => expect(b.view.queryByRole('dialog', { name: '编辑项目' })).toBeNull())
     expect(await b.view.findByRole('button', { name: '# platform' })).toBeTruthy()
@@ -200,7 +200,7 @@ describe('Agent and Project edit refresh recovery', () => {
     const staleView = await readProjects({})
     const editor = await openProjectEditor(b)
     fireEvent.change(within(editor).getByLabelText('名称'), { target: { value: 'platform' } })
-    fireEvent.click(within(editor).getByRole('button', { name: '保存' }))
+    fireEvent.click(within(editor).getByRole('button', { name: '保存资料' }))
     await waitFor(() => expect(issued).toBe(1))
 
     await b.changeSubscriptionsReady()

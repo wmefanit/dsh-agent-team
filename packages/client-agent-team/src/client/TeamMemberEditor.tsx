@@ -1,6 +1,6 @@
 import { useId, useState } from 'react'
 import type { AgentTeamClientMemberStatus, AgentTeamModelSelection } from '@contexera/dsh-agent-team/types'
-import { Button, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, SegmentedTabs, Switch, type SegmentedTab } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TeamSidebarProps } from './slots.ts'
 import { ModelPickerField, sameModel } from './MemberModelPicker.tsx'
 import { TeamMemberAvatar } from './TeamMemberAvatar.tsx'
@@ -131,6 +131,17 @@ export function MemberEphemeralSection({ status, setMemberEphemeral, onCommitted
   )
 }
 
+type AgentEditorTab = 'profile' | 'access' | 'status'
+
+/**
+ * The edit-Agent dialog: three tabs, each owning its own write.
+ * - Profile & description: the form saved by the footer's "Save profile".
+ * - Access & maintenance: switches that take effect on click (temporary worker,
+ *   delegated staffing, generation swap), never part of the profile save.
+ * - Runtime: the Member's reminders and Worker runs, with a count badge.
+ * Later 1.0 sections append a tab here and a matching panel below; nothing
+ * outside this list needs to change.
+ */
 export function AgentEditorDialog({ status, workspaceId, delegatedStaffing, updateMember, recycleMember, setMemberEphemeral, loadModels, loadMemberReminders, cancelMemberReminder, loadWorkerRuns, stopWorker, inspectWorker, onCommitted, onClose, t }: {
   readonly status: AgentTeamClientMemberStatus
   readonly workspaceId?: string
@@ -149,9 +160,12 @@ export function AgentEditorDialog({ status, workspaceId, delegatedStaffing, upda
   readonly t: TeamSidebarProps['t']
 }) {
   const memberId = status.member.memberId
+  const [tab, setTab] = useState<AgentEditorTab>('profile')
   const [handle, setHandle] = useState(status.member.handle)
   const [description, setDescription] = useState(status.member.description)
   const [model, setModel] = useState<AgentTeamModelSelection | undefined>(status.member.model)
+  const [reminderCount, setReminderCount] = useState(0)
+  const [workerRunCount, setWorkerRunCount] = useState(0)
   const { saving, error, save, invalidate } = useEditDialogSave({
     save: updateMember,
     onCommitted,
@@ -178,10 +192,17 @@ export function AgentEditorDialog({ status, workspaceId, delegatedStaffing, upda
       ...payload,
     })
   }
+  const statusCount = reminderCount + workerRunCount
+  const tabs: readonly [SegmentedTab<AgentEditorTab>, ...SegmentedTab<AgentEditorTab>[]] = [
+    { value: 'profile', label: t('agentTabProfile'), id: 'team-agent-tab-profile', panelId: 'team-agent-tab-profile-panel' },
+    { value: 'access', label: t('agentTabAccess'), id: 'team-agent-tab-access', panelId: 'team-agent-tab-access-panel' },
+    { value: 'status', label: statusCount > 0 ? `${t('agentTabStatus')} (${statusCount})` : t('agentTabStatus'), id: 'team-agent-tab-status', panelId: 'team-agent-tab-status-panel' },
+  ]
 
   return (
     <TeamEditorDialog
       open
+      wide
       onClose={onClose}
       title={t('editAgent')}
       avatar={<TeamMemberAvatar status={status} t={t} />}
@@ -189,44 +210,58 @@ export function AgentEditorDialog({ status, workspaceId, delegatedStaffing, upda
       busy={saving}
       error={error}
       t={t}
-      submit={<Button type="submit" form="team-agent-edit-form" variant="primary" disabled={saving || !dirty || handle.trim().length === 0}>{saving ? t('editSaving') : t('editSave')}</Button>}
+      tabs={<SegmentedTabs items={tabs} value={tab} onChange={setTab} label={t('agentTabsLabel')} />}
+      submit={tab === 'profile'
+        ? <Button type="submit" form="team-agent-edit-form" variant="primary" disabled={saving || !dirty || handle.trim().length === 0}>{saving ? t('editSaving') : t('saveProfile')}</Button>
+        : undefined}
     >
-      <form id="team-agent-edit-form" className={createCss.form} onSubmit={event => { void submit(event) }}>
-        <TeamEditorFields kind="agent" name={handle} description={description} disabled={saving} t={t}
-          onNameChange={value => { setHandle(value); invalidate() }}
-          onDescriptionChange={value => { setDescription(value); invalidate() }} />
-        <ModelPickerField model={model} onModelChange={choice => { invalidate(); setModel(choice) }} loadModels={loadModels} disabled={saving} t={t} />
-      </form>
-      <MemberEphemeralSection status={status} setMemberEphemeral={setMemberEphemeral} onCommitted={onCommitted} t={t} />
-      {/* Outside the form: a generation swap is its own write, never part of the profile save. */}
-      {delegatedStaffing !== undefined && (
-        <MemberDelegatedStaffingSection
+      <div role="tabpanel" id="team-agent-tab-profile-panel" aria-labelledby="team-agent-tab-profile" hidden={tab !== 'profile'}>
+        <form id="team-agent-edit-form" className={createCss.form} onSubmit={event => { void submit(event) }}>
+          <TeamEditorFields kind="agent" name={handle} description={description} disabled={saving} t={t}
+            onNameChange={value => { setHandle(value); invalidate() }}
+            onDescriptionChange={value => { setDescription(value); invalidate() }}
+            aside={<ModelPickerField model={model} onModelChange={choice => { invalidate(); setModel(choice) }} loadModels={loadModels} disabled={saving} t={t} />} />
+          <p className={createCss.notice} data-team-agent-profile-hint>{t('agentProfileSaveHint')}</p>
+        </form>
+      </div>
+      <div role="tabpanel" id="team-agent-tab-access-panel" aria-labelledby="team-agent-tab-access" hidden={tab !== 'access'}>
+        <div className={createCss.tabIntro}>
+          <span className={createCss.instantBadge}>{t('instantEffect')}</span>
+          <p className={createCss.notice}>{t('agentMaintenanceHint')}</p>
+        </div>
+        <MemberEphemeralSection status={status} setMemberEphemeral={setMemberEphemeral} onCommitted={onCommitted} t={t} />
+        {delegatedStaffing !== undefined && (
+          <MemberDelegatedStaffingSection
+            memberId={memberId}
+            handle={status.member.handle}
+            workspaceId={workspaceId ?? status.member.workspaceId}
+            face={delegatedStaffing}
+            disabled={saving}
+          />
+        )}
+        <MemberRecycleSection status={status} recycleMember={recycleMember} disabled={saving} t={t} />
+      </div>
+      <div role="tabpanel" id="team-agent-tab-status-panel" aria-labelledby="team-agent-tab-status" hidden={tab !== 'status'}>
+        <MemberRemindersSection
+          workspaceId={status.member.workspaceId}
           memberId={memberId}
-          handle={status.member.handle}
-          workspaceId={workspaceId ?? status.member.workspaceId}
-          face={delegatedStaffing}
+          loadMemberReminders={loadMemberReminders}
+          cancelMemberReminder={cancelMemberReminder}
+          onCount={setReminderCount}
           disabled={saving}
+          t={t}
         />
-      )}
-      <MemberRecycleSection status={status} recycleMember={recycleMember} disabled={saving} t={t} />
-      {/* Outside the form: a reminder withdrawal is its own write, never part of the profile save. */}
-      <MemberRemindersSection
-        workspaceId={status.member.workspaceId}
-        memberId={memberId}
-        loadMemberReminders={loadMemberReminders}
-        cancelMemberReminder={cancelMemberReminder}
-        disabled={saving}
-        t={t}
-      />
-      <MemberWorkerRunsSection
-        workspaceId={status.member.workspaceId}
-        memberId={memberId}
-        loadWorkerRuns={loadWorkerRuns}
-        stopWorker={stopWorker}
-        inspectWorker={inspectWorker}
-        disabled={saving}
-        t={t}
-      />
+        <MemberWorkerRunsSection
+          workspaceId={status.member.workspaceId}
+          memberId={memberId}
+          loadWorkerRuns={loadWorkerRuns}
+          stopWorker={stopWorker}
+          inspectWorker={inspectWorker}
+          onCount={setWorkerRunCount}
+          disabled={saving}
+          t={t}
+        />
+      </div>
     </TeamEditorDialog>
   )
 }
