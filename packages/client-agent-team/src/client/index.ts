@@ -19,6 +19,8 @@ import type {
   AgentTeamThreadObservationsRequest,
   AgentTeamThreadReadRequest,
   AgentTeamAttachmentApplicationsRequest,
+  AgentTeamCreateEphemeralMemberRequest,
+  AgentTeamSetMemberEphemeralRequest,
   AgentTeamCreateProjectRequest,
   AgentTeamGetAttachmentRequest,
   AgentTeamJoinWorkspaceRequest,
@@ -26,6 +28,7 @@ import type {
   AgentTeamMembersRequest,
   AgentTeamOpenAttachmentRequest,
   AgentTeamPromoteThreadRequest,
+  AgentTeamRenameThreadRequest,
   AgentTeamPutAttachmentRequest,
   AgentTeamRecoverMemberRequest,
   AgentTeamRecycleMemberRequest,
@@ -305,8 +308,13 @@ const ROSTER_SCOPE_KINDS = ['presence', 'workspace'] as const satisfies readonly
  * surface at the first failure.
  */
 function membersQuery(request: AgentTeamMembersRequest): TeamQueryIdentity<RemoteResult<readonly AgentTeamClientMemberStatus[]>> {
+  // The plain roster key stays `members:<workspace>`: every existing consumer and
+  // the shared-read diagnostics read that identity. Thread-scoped and archived
+  // reads carry their extra scope so their cached rosters never collide.
+  const scoped = request.threadRef !== undefined || request.includeArchivedEphemeral === true
+  const suffix = scoped ? `:${request.threadRef ?? ''}:${request.includeArchivedEphemeral === true ? 'archived' : 'active'}` : ''
   return {
-    key: teamQueryKey<RemoteResult<readonly AgentTeamClientMemberStatus[]>>(`members:${request.workspaceId}`),
+    key: teamQueryKey<RemoteResult<readonly AgentTeamClientMemberStatus[]>>(`members:${request.workspaceId ?? 'all'}${suffix}`),
     rule: { kinds: ROSTER_SCOPE_KINDS, workspaceId: request.workspaceId },
   }
 }
@@ -336,6 +344,8 @@ function teamSharedRemotes(
     drafts,
     humanIdentity,
     loadMembers: (request: AgentTeamMembersRequest) => queries.read(membersQuery(request), () => ctx.remote.agentTeam.members(request)),
+    createEphemeralMember: (request: AgentTeamCreateEphemeralMemberRequest) => ctx.remote.agentTeam.createEphemeralMember(request),
+    setMemberEphemeral: (request: AgentTeamSetMemberEphemeralRequest) => ctx.remote.agentTeam.setMemberEphemeral(request),
     updateProject: (request: AgentTeamUpdateProjectRequest) => ctx.remote.agentTeam.updateProject(request),
     archiveProject: (request: AgentTeamArchiveProjectRequest) => ctx.remote.agentTeam.archiveProject(request),
     addProjectOwner: (request: AgentTeamProjectOwnerRequest) => ctx.remote.agentTeam.addProjectOwner(request),
@@ -412,6 +422,7 @@ function teamSeatInject(
       transferTask: (request: AgentTeamTransferTaskRequest) => ctx.remote.agentTeam.transferTask(request),
       changeTask: (request: AgentTeamTaskRequest) => ctx.remote.agentTeam.changeTask(request),
       promoteThread: (request: AgentTeamPromoteThreadRequest) => ctx.remote.agentTeam.promoteThread(request),
+      renameThread: (request: AgentTeamRenameThreadRequest) => ctx.remote.agentTeam.renameThread(request),
       resolveTaskRefs: (request: AgentTeamResolveTaskRefsRequest) => ctx.remote.agentTeam.resolveTaskRefs(request),
       resolveThreadRefs: (request: AgentTeamResolveThreadRefsRequest) => ctx.remote.agentTeam.resolveThreadRefs(request),
       resolveMessageRefs: (request: AgentTeamResolveMessageRefsRequest) => ctx.remote.agentTeam.resolveMessageRefs(request),

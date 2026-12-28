@@ -11,6 +11,10 @@ import type {
   AgentTeamProjectOwnerResult,
   AgentTeamProjectRef,
   AgentTeamClientMemberStatus,
+  AgentTeamCreateEphemeralMemberRequest,
+  AgentTeamCreateEphemeralMemberResult,
+  AgentTeamSetMemberEphemeralRequest,
+  AgentTeamSetMemberEphemeralResult,
   AgentTeamCreateProjectRequest,
   AgentTeamCreateProjectResult,
   AgentTeamInbox,
@@ -62,6 +66,8 @@ import type {
   AgentTeamThreadReadResult,
   AgentTeamPromoteThreadRequest,
   AgentTeamPromoteThreadResult,
+  AgentTeamRenameThreadRequest,
+  AgentTeamRenameThreadResult,
   AgentTeamTaskRequest,
   AgentTeamTaskResult,
   AgentTeamStartThreadRequest,
@@ -175,6 +181,8 @@ export type TeamSidebarProps = PropsRuntime<'sidebar.workspaces'>
     recoverMember: (request: AgentTeamRecoverMemberRequest) => Promise<RemoteResult<AgentTeamRecoverMemberResult>>
     /** The operator's explicit generation swap for one Member; the answer says whether the swap ran or a guard kept it, with the reason. */
     recycleMember: (request: AgentTeamRecycleMemberRequest) => Promise<RemoteResult<AgentTeamRecycleMemberResult>>
+    /** The Human's switch between an ordinary Member and a Member-wide temporary; turning it on clears the Member's context. */
+    setMemberEphemeral: (request: AgentTeamSetMemberEphemeralRequest) => Promise<RemoteResult<AgentTeamSetMemberEphemeralResult>>
     archiveMember: (request: AgentTeamArchiveMemberRequest) => Promise<RemoteResult<AgentTeamArchiveMemberResult>>
     joinWorkspace: (request: AgentTeamJoinWorkspaceRequest) => Promise<RemoteResult<AgentTeamJoinWorkspaceResult>>
     leaveWorkspace: (request: AgentTeamLeaveWorkspaceRequest) => Promise<RemoteResult<AgentTeamLeaveWorkspaceResult>>
@@ -221,6 +229,9 @@ export type TeamConversationProps = PropsRuntime<'main'> & PropsLocale<'team'> &
   /** Main stream: post, read, page, and start Threads (owners only). */
   postMainMessage: (request: AgentTeamPostMainMessageRequest) => Promise<RemoteResult<AgentTeamPostMainMessageResult>>
   startThread: (request: AgentTeamStartThreadRequest) => Promise<RemoteResult<AgentTeamStartThreadResult>>
+  createEphemeralMember: (request: AgentTeamCreateEphemeralMemberRequest) => Promise<RemoteResult<AgentTeamCreateEphemeralMemberResult>>
+  /** The Human's switch between an ordinary Member and a Member-wide temporary; turning it on clears the Member's context. */
+  setMemberEphemeral: (request: AgentTeamSetMemberEphemeralRequest) => Promise<RemoteResult<AgentTeamSetMemberEphemeralResult>>
   readMainStream: (request: AgentTeamMainStreamReadRequest) => Promise<RemoteResult<AgentTeamMainStreamReadResult>>
   mainStreamHistory: (request: AgentTeamMainStreamHistoryRequest) => Promise<RemoteResult<AgentTeamMainStreamHistory>>
   reply: (request: AgentTeamReplyRequest) => Promise<RemoteResult<AgentTeamReplyResult>>
@@ -230,6 +241,8 @@ export type TeamConversationProps = PropsRuntime<'main'> & PropsLocale<'team'> &
   transferTask: (request: AgentTeamTransferTaskRequest) => Promise<RemoteResult<AgentTeamTransferTaskResult>>
   changeTask: (request: AgentTeamTaskRequest) => Promise<RemoteResult<AgentTeamTaskResult>>
   promoteThread: (request: AgentTeamPromoteThreadRequest) => Promise<RemoteResult<AgentTeamPromoteThreadResult>>
+  /** Sets a Thread's display title; the Host checks the actor and leaves the ledger untouched. */
+  renameThread: (request: AgentTeamRenameThreadRequest) => Promise<RemoteResult<AgentTeamRenameThreadResult>>
   resolveTaskRefs: (request: AgentTeamResolveTaskRefsRequest) => Promise<RemoteResult<AgentTeamResolveTaskRefsResult>>
   resolveThreadRefs: (request: AgentTeamResolveThreadRefsRequest) => Promise<RemoteResult<AgentTeamResolveThreadRefsResult>>
   /** Read-only reply-parent lookup; the Thread face fills its quote blocks from it. */

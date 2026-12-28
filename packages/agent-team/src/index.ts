@@ -80,7 +80,9 @@ import { newestEndedRuns, WorkerRefusal, WorkerRegistry, workerTaskPreview, WORK
 import { readWorkerHistory } from './worker-inspection.ts'
 import { agentTeamDomainSpec } from './spec.ts'
 import { subscriptionDomainSpec } from './subscription-store.ts'
+import { normalizeThreadTitle, threadTitleDomainSpec, ThreadTitleStore, type AgentTeamThreadTitleRecord } from './thread-title-store.ts'
 import { ManagerSessionStore, managerSessionDomainSpec } from './manager-session-store.ts'
+import { EphemeralMemberStore, DEFAULT_EPHEMERAL_TEMPLATE_ID, EPHEMERAL_MEMBER_TEMPLATES, ephemeralMemberDomainSpec, type AgentTeamEphemeralMemberScope, type EphemeralMemberTemplate } from './ephemeral-member-store.ts'
 import { MANAGER_BUNDLED_SKILLS_DIRECTORY, ManagerSessionRuntime } from './manager-session.ts'
 import type { ManagerPrivateMemory } from './manager-context.ts'
 import { readWorkspaceRulesDocument, workspaceRulesFile, writeWorkspaceRulesDocument, type WorkspaceRulesScope } from './workspace-rules-context.ts'
@@ -97,6 +99,10 @@ import { MemberIdleTracker } from './member-idle.ts'
 import type {
   AgentTeamAddMemberRequest,
   AgentTeamAddMemberResult,
+  AgentTeamCreateEphemeralMemberRequest,
+  AgentTeamSetMemberEphemeralRequest,
+  AgentTeamSetMemberEphemeralResult,
+  AgentTeamCreateEphemeralMemberResult,
   AgentTeamAgentMember,
   AgentTeamAgentMemberStatus,
   AgentTeamArchiveProjectRequest,
@@ -181,12 +187,20 @@ import type {
   AgentTeamResolveTaskRefsResult,
   AgentTeamResolveThreadRefsRequest,
   AgentTeamResolveThreadRefsResult,
+  AgentTeamResolvedThreadRef,
+  AgentTeamMainTimelineEntry,
+  AgentTeamMainThreadCard,
+  AgentTeamThreadTaskCard,
+  AgentTeamTaskBoardItem,
+  AgentTeamInboxItem,
   AgentTeamTaskRef,
   AgentTeamThreadRef,
   AgentTeamOperation,
   AgentTeamOperationReceipt,
   AgentTeamPromoteThreadRequest,
   AgentTeamPromoteThreadResult,
+  AgentTeamRenameThreadRequest,
+  AgentTeamRenameThreadResult,
   AgentTeamPutAttachmentRequest,
   AgentTeamPutAttachmentResult,
   AgentTeamRecoverMemberRequest,
@@ -311,6 +325,7 @@ import type {
 
 export { agentTeamDomainSpec, agentTeamOperationSchema } from './spec.ts'
 export { subscriptionDomainSpec } from './subscription-store.ts'
+export { threadTitleDomainSpec } from './thread-title-store.ts'
 export { SubscriptionScheduler, type SubscriptionAdmissionPolicy, type SubscriptionCheckpoint, type SubscriptionRunOutcome } from './subscription-runtime.ts'
 export { baselineIdsOf, failureTail, missingCredentials, probeShellFamily, runSubscriptionScript, type ShellFamilyProbe, type SubscriptionCredentials, type SubscriptionRunReport } from './subscription-runner.ts'
 export {
@@ -353,6 +368,9 @@ export const AGENT_TEAM_PRESET_MARKER = Symbol.for('@contexera/dsh-agent-team.pr
 
 const ORPHANED_MEMBER_DIAGNOSTIC = 'Member preset composition was lost after a reload; its tools are unavailable. Resume rebuilds the member in place.'
 const NOTIFICATION_QUEUE_THRESHOLD = 8
+/** How often the Host checks idle ephemeral Members for auto-archival. */
+const EPHEMERAL_MEMBER_SWEEP_INTERVAL_MS = 250
+const EPHEMERAL_ARCHIVE_BUSY = 'ephemeral member is still active'
 /** Grace for an aborted manager runtime to release its handle before teardown continues. */
 const MANAGER_SHUTDOWN_GRACE_MS = 100
 /**
@@ -598,6 +616,10 @@ export default class AgentTeam extends TypertRemoteService {
   // Boot/storage handles are process-local, not durable authority; shutdown fences work before closing their stores.
   private backend?: SqliteStorageBackend
   private domain?: Domain<typeof agentTeamDomainSpec>
+  private ephemeralDomain?: Domain<typeof ephemeralMemberDomainSpec>
+  private ephemeralStore?: EphemeralMemberStore
+  private ephemeralArchiveTimer?: ReturnType<typeof setInterval> | undefined
+  private ephemeralSweepActive = false
   private ledger?: AgentTeamLedger
   private managerRuntime?: ManagerSessionRuntime
   private attachmentGcTimer?: ReturnType<typeof setInterval> | undefined
@@ -613,6 +635,13 @@ export default class AgentTeam extends TypertRemoteService {
   private legacyAdoptionStarted = false
   private presenceEpoch = 0
   private readonly changeWaiters = new Set<ChangeWaiter>()
+  // Thread display titles are presentation metadata outside the ledger; the
+  // records and epoch are process-local caches of the private title domain.
+  private titleDomain?: Domain<typeof threadTitleDomainSpec>
+  private titleStore?: ThreadTitleStore
+  private readonly threadTitleRecords = new Map<AgentTeamThreadRef, AgentTeamThreadTitleRecord>()
+  private titleEpoch = 0
+  private titleWriteTail: Promise<void> = Promise.resolve()
   private workerExposure: boolean
   private delegatedStaffingExposure = new Map<AgentTeamMemberId, boolean>()
 
@@ -964,6 +993,10 @@ export default class AgentTeam extends TypertRemoteService {
       await this.contextManagement.whenSettled(member.memberId)
       return this.handles.has(member.memberId) ? undefined : new Error('the Member is changing generation and the swap has not finished; the message stays durable in its Inbox')
     }
+    if (this.needsEphemeralShift(member)) {
+      await this.applyEphemeralShift(member)
+      return undefined
+    }
     return this.recycleColdGeneration(member, agent)
   }
   /** Current human display name; the single source for team_view and @ matching. */
@@ -1270,8 +1303,19 @@ export default class AgentTeam extends TypertRemoteService {
     const storageDomain = this.openTeamStorage()
     const domain = await storageDomain.open(agentTeamDomainSpec)
     const subscriptionDomain = await storageDomain.open(subscriptionDomainSpec)
+    const titleDomain = await storageDomain.open(threadTitleDomainSpec)
+    const titleStore = new ThreadTitleStore(titleDomain.table('titles'))
+    for (const [, record] of titleStore.entries()) {
+      this.threadTitleRecords.set(record.threadRef, record)
+      this.titleEpoch = Math.max(this.titleEpoch, record.revision)
+    }
+    this.titleDomain = titleDomain
+    this.titleStore = titleStore
+    const ephemeralDomain = await storageDomain.open(ephemeralMemberDomainSpec)
+    this.ephemeralDomain = ephemeralDomain
+    this.ephemeralStore = new EphemeralMemberStore(ephemeralDomain.table('members'))
     const { managerDomain, createRuntime } = await this.prepareManagerRuntime(storageDomain)
-    this.ctx.effect(() => () => this.disposeHost({ domain, subscriptionDomain, managerDomain }), 'agentTeam.dispose')
+    this.ctx.effect(() => () => this.disposeHost({ domain, subscriptionDomain, titleDomain, ephemeralDomain, managerDomain }), 'agentTeam.dispose')
     this.domain = domain
     const ledger = this.createLedger(domain)
     this.ledger = ledger
@@ -1284,6 +1328,7 @@ export default class AgentTeam extends TypertRemoteService {
     const initialization = await ledger.initialize()
     if (initialization.committed) this.emitCommitted(initialization.value)
     this.startAttachmentGc(ledger)
+    this.startEphemeralMemberSweep()
     // A downtime make-up is derived from the durable ledger, so boot evaluates
     // it once rather than waiting for the next scheduled occurrence.
     this.scheduleMemberReminderEvaluation()
@@ -1343,6 +1388,7 @@ export default class AgentTeam extends TypertRemoteService {
         this.recovery.onCleanTurnEnd(member.memberId)
       }
       this.maybeNudgeMissingReport(member, agent)
+      this.touchEphemeralMember(member.memberId)
       this.emitMemberPresenceChanged(member)
     }
   }
@@ -1446,12 +1492,15 @@ export default class AgentTeam extends TypertRemoteService {
         const surface = visibleTeamSurface(agent)
         return entries.every(entry => isMainEntryOnSurface(surface, entry, projectRef))
       },
+      ephemeralMemberOf: memberId => this.ephemeralStore?.get(memberId),
     })
   }
 
-  private async disposeHost({ domain, subscriptionDomain, managerDomain }: {
+  private async disposeHost({ domain, subscriptionDomain, titleDomain, ephemeralDomain, managerDomain }: {
     readonly domain: Domain<typeof agentTeamDomainSpec>
     readonly subscriptionDomain: Domain<typeof subscriptionDomainSpec>
+    readonly titleDomain: Domain<typeof threadTitleDomainSpec>
+    readonly ephemeralDomain: Domain<typeof ephemeralMemberDomainSpec>
     readonly managerDomain: Domain<typeof managerSessionDomainSpec> | undefined
   }): Promise<void> {
     this.accepting = false
@@ -1481,6 +1530,8 @@ export default class AgentTeam extends TypertRemoteService {
     this.attachmentGcTimer = undefined
     if (this.memberReminderTimer !== undefined) clearTimeout(this.memberReminderTimer)
     this.memberReminderTimer = undefined
+    if (this.ephemeralArchiveTimer !== undefined) clearInterval(this.ephemeralArchiveTimer)
+    this.ephemeralArchiveTimer = undefined
     this.memberReminderWakes.clear()
     this.memberReminderConsumeFailures.clear()
     this.emitChanged()
@@ -1506,8 +1557,15 @@ export default class AgentTeam extends TypertRemoteService {
         `agent-team: manager pointer domain close failed: ${failureMessage(error)}`,
       )
     }
+    await this.titleWriteTail
     await domain.close()
     await subscriptionDomain.close()
+    await titleDomain.close()
+    try {
+      await ephemeralDomain.close()
+    } catch (error) {
+      this.ctx.logger.warn(`agent-team: ephemeral Member domain close failed: ${failureMessage(error)}`)
+    }
     await this.backend?.close()
   }
 
@@ -1733,7 +1791,7 @@ export default class AgentTeam extends TypertRemoteService {
       seen.add(threadRef)
       return true
     })
-    return Object.freeze({ resolved: Object.freeze(this.requireLedger().resolveThreadRefs(request.workspaceId, threadRefs)) })
+    return this.withThreadTitleInResolvedThreadRefs(Object.freeze({ resolved: Object.freeze(this.requireLedger().resolveThreadRefs(request.workspaceId, threadRefs)) }))
   }
 
   /** Read-only lookup resolving each reply's parent into its author and excerpt. */
@@ -1773,6 +1831,13 @@ export default class AgentTeam extends TypertRemoteService {
     const ledger = this.requireLedger()
     return this.members()
       .filter(status => request.workspaceId === undefined || ledger.participatesIn(status.member.memberId, request.workspaceId))
+      .filter(status => {
+        const scope = this.ephemeralStore?.get(status.member.memberId)
+        if (scope === undefined) return true
+        if (request.threadRef !== undefined && scope.threadRef !== undefined && scope.threadRef !== request.threadRef) return false
+        const archived = scope.archivedAt !== undefined || status.member.state === 'archived' || status.member.state === 'inactive'
+        return !archived || request.includeArchivedEphemeral === true
+      })
       .map(({ member: { privateMemoryPath: _privateMemoryPath, ...member }, ...status }) => Object.freeze({ ...status, member: Object.freeze(member), workspaceIds: ledger.workspacesOf(member.memberId) }))
   }
 
@@ -1965,7 +2030,9 @@ export default class AgentTeam extends TypertRemoteService {
   /** Create a durable Member and atomically grant its declared initial Projects. */
   @Remote('addMember')
   async addMember(request: AgentTeamAddMemberRequest): Promise<AgentTeamAddMemberResult> {
-    return this.addMemberInternal(request, {})
+    return this.addMemberInternal(request, request.ephemeral === true
+      ? { ephemeral: { baseHandle: this.ephemeralBaseHandleOf(request.handle) } }
+      : {})
   }
 
   /**
@@ -1976,7 +2043,18 @@ export default class AgentTeam extends TypertRemoteService {
    */
   private async addMemberInternal(
     request: AgentTeamAddMemberRequest,
-    options: { readonly modelValidated?: boolean; readonly authorize?: () => void },
+    options: {
+      readonly modelValidated?: boolean
+      readonly authorize?: () => void
+      readonly ephemeral?: {
+        /** Absent makes the new Member a Member-wide temporary (the Human's switch). */
+        readonly threadRef?: AgentTeamThreadRef
+        readonly projectRef?: AgentTeamProjectRef
+        readonly sourceMemberId?: AgentTeamMemberId
+        readonly templateId?: string
+        readonly baseHandle: string
+      }
+    },
   ): Promise<AgentTeamAddMemberResult> {
     return this.enqueueAddition(request.requestId, async () => {
       // The manager composition is Host-owned and never an ordinary Member.
@@ -2009,6 +2087,20 @@ export default class AgentTeam extends TypertRemoteService {
         options.authorize === undefined ? {} : { authorize: options.authorize })
       if (result.committed) this.emitCommitted(result.value.receipt)
       const stored = result.value.member
+      if (options.ephemeral !== undefined && this.ephemeralStore !== undefined && this.ephemeralStore.get(stored.memberId) === undefined) {
+        const now = new Date().toISOString()
+        await this.ephemeralStore.put({
+          memberId: stored.memberId,
+          workspaceId: stored.workspaceId,
+          ...(options.ephemeral.threadRef === undefined ? {} : { threadRef: options.ephemeral.threadRef }),
+          ...(options.ephemeral.projectRef === undefined ? {} : { projectRef: options.ephemeral.projectRef }),
+          ...(options.ephemeral.sourceMemberId === undefined ? {} : { sourceMemberId: options.ephemeral.sourceMemberId }),
+          ...(options.ephemeral.templateId === undefined ? {} : { templateId: options.ephemeral.templateId }),
+          baseHandle: options.ephemeral.baseHandle,
+          createdAt: now,
+          lastActiveAt: now,
+        })
+      }
       if (!this.handles.has(stored.memberId)) await this.activateMember(stored, { knownWorkspacePath: workspace.path })
       // Report the Member as it stands after activation, not as the write saw
       // it: an archive that landed mid-activation is the row the caller must
@@ -2018,6 +2110,242 @@ export default class AgentTeam extends TypertRemoteService {
       // here (like membersForClient) so the Client never synthesizes it.
       return Object.freeze({ receipt: result.value.receipt, status: this.memberStatus(current), workspaceIds: ledger.workspacesOf(stored.memberId) })
     })
+  }
+
+  /** Dispatch one ephemeral Member into one existing Thread. The Member is durable like any other, but scoped to that Thread by the Host sidecar. */
+  @Remote('createEphemeralMember')
+  async createEphemeralMember(request: AgentTeamCreateEphemeralMemberRequest): Promise<AgentTeamCreateEphemeralMemberResult> {
+    this.requireAccepting()
+    this.requireWorkspace(request.workspaceId)
+    const ledger = this.requireLedger()
+    const dispatch = ledger.resolveEphemeralDispatchThread(request.workspaceId, request.threadRef)
+    const committed = ledger.committedOperation(request.requestId)
+    if (committed !== undefined) {
+      if (committed.kind !== 'team/member-added') throw new Error(`request '${request.requestId}' is already committed as '${committed.kind}'`)
+      const stored = committed.data.member
+      const written = await this.addMemberInternal({
+        requestId: request.requestId,
+        workspaceId: stored.workspaceId,
+        handle: stored.handle,
+        description: stored.description,
+        presetId: stored.presetId,
+        ...(stored.model === undefined ? {} : { model: stored.model }),
+        ...(stored.capabilities === undefined ? {} : { capabilities: stored.capabilities }),
+        projectRefs: [],
+      }, {
+        modelValidated: true,
+        ephemeral: {
+          threadRef: dispatch.threadRef,
+          projectRef: dispatch.projectRef,
+          ...(request.sourceMemberId === undefined ? {} : { sourceMemberId: request.sourceMemberId }),
+          ...(request.templateId === undefined ? {} : { templateId: request.templateId }),
+          baseHandle: this.ephemeralBaseHandleOf(stored.handle),
+        },
+      })
+      return this.ephemeralCreateResult(written)
+    }
+    const source = request.sourceMemberId === undefined ? undefined : ledger.getMember(request.sourceMemberId)
+    if (request.sourceMemberId !== undefined) {
+      if (source === undefined) throw new Error(`unknown Agent Member '${request.sourceMemberId}'`)
+      if (source.state !== 'enabled') throw new Error(`Agent Member '${source.handle}' is ${source.state} and cannot be used as an ephemeral source`)
+      if (!ledger.participatesIn(source.memberId, request.workspaceId)) throw new Error(`Agent Member '${source.handle}' does not participate in Workspace '${request.workspaceId}'`)
+      if (this.ephemeralStore?.get(source.memberId) !== undefined) throw new Error(`Ephemeral Member '${source.handle}' cannot be used as a source`)
+    }
+    const template = source === undefined ? this.ephemeralTemplateOf(request.templateId) : undefined
+    if (source === undefined && template === undefined) throw new Error(`unknown ephemeral Member template '${String(request.templateId)}'`)
+    const baseHandle = request.handleBase?.trim() || source?.handle || template?.label || ''
+    if (baseHandle === '') throw new Error('ephemeral Member handle base must not be empty')
+    const handle = this.nextEphemeralHandle(request.workspaceId, ledger, baseHandle)
+    const model = request.model ?? source?.model ?? parseModelRouteString(this.defaultHireModelRoute()) ?? { provider: 'default', model: 'default' }
+    const description = request.description?.trim() || source?.description || template?.description || '一次性临时成员'
+    const written = await this.addMemberInternal({
+      requestId: request.requestId,
+      workspaceId: request.workspaceId,
+      handle,
+      description,
+      presetId: MEMBER_SESSION_PRESET_ID,
+      model,
+      ...(source?.capabilities === undefined ? {} : { capabilities: source.capabilities }),
+      projectRefs: [],
+    }, {
+      ephemeral: {
+        threadRef: dispatch.threadRef,
+        projectRef: dispatch.projectRef,
+        ...(source === undefined ? {} : { sourceMemberId: source.memberId }),
+        ...(template === undefined ? {} : { templateId: template.id }),
+        baseHandle,
+      },
+    })
+    return this.ephemeralCreateResult(written)
+  }
+
+  /**
+   * Human switch between an ordinary Member and a Member-wide temporary. The
+   * record lives in the Host sidecar, so the ledger schema and rules version
+   * stay untouched. A Thread temporary keeps its dispatch record and cannot be
+   * switched either way. Turning the switch off forgets the record and
+   * recovers a Member that idle archival had archived.
+   */
+  @Remote('setMemberEphemeral')
+  async setMemberEphemeral(request: AgentTeamSetMemberEphemeralRequest): Promise<AgentTeamSetMemberEphemeralResult> {
+    this.requireAccepting()
+    this.requireWorkspace(request.workspaceId)
+    const ledger = this.requireLedger()
+    const store = this.ephemeralStore
+    if (store === undefined) throw new Error('ephemeral Member store is not ready')
+    const member = ledger.getMember(request.memberId)
+    if (member === undefined || !ledger.participatesIn(member.memberId, request.workspaceId)) {
+      throw new Error(`unknown Member '${request.memberId}' in workspace '${request.workspaceId}'`)
+    }
+    const current = store.get(member.memberId)
+    if (current?.threadRef !== undefined) {
+      throw new Error(`Member '${member.handle}' was dispatched into Thread '${current.threadRef}' and stays a Thread temporary`)
+    }
+    if (request.ephemeral) {
+      if (member.state !== 'enabled') {
+        throw new Error(`Member '${member.handle}' is ${member.state}; only an enabled Member can be made temporary`)
+      }
+      const now = new Date().toISOString()
+      await store.put({
+        memberId: member.memberId,
+        workspaceId: request.workspaceId,
+        baseHandle: this.ephemeralBaseHandleOf(member.handle),
+        createdAt: current?.createdAt ?? now,
+        lastActiveAt: now,
+      })
+      // A temporary that keeps its old conversation is not a temporary: the
+      // switch spends a generation swap so the Member starts from a clean
+      // context. A guard that keeps the generation rolls the record back, so
+      // the switch never claims a clean start it did not get.
+      const swapped = await this.recycleMember({ requestId: request.requestId, workspaceId: request.workspaceId, memberId: member.memberId })
+      if (swapped.outcome !== 'recycled') {
+        await store.remove(member.memberId)
+        throw new Error(`Member '${member.handle}' cannot be made temporary yet: ${swapped.reason ?? 'the generation swap did not run'}`)
+      }
+      return Object.freeze({ memberId: member.memberId, ephemeral: true, recovered: false })
+    }
+    await store.remove(member.memberId)
+    const recovered = member.state === 'archived'
+    if (recovered) {
+      await this.recoverMemberInternal({ requestId: request.requestId, workspaceId: request.workspaceId, memberId: member.memberId }, {})
+    }
+    return Object.freeze({ memberId: member.memberId, ephemeral: false, recovered })
+  }
+
+  /** Whether the Host sidecar records this Member as any kind of temporary. */
+  isEphemeralMember(memberId: AgentTeamMemberId): boolean {
+    return this.ephemeralStore?.get(memberId) !== undefined
+  }
+
+  /**
+   * How one creation request becomes a temporary Member. Absent or false
+   * creates an ordinary Member. With a `threadRef` the new Member is a Thread
+   * temporary named `角色-临时#N`; without one it is a Member-wide temporary
+   * that keeps the caller's handle and can be switched back at any time.
+   */
+  private ephemeralCreateOptions(ledger: AgentTeamLedger, workspaceId: WorkspaceId, handle: string,
+    ephemeral: boolean | undefined, threadRef: AgentTeamThreadRef | undefined): {
+    readonly handle: string
+    readonly options: {
+      readonly ephemeral?: { readonly threadRef?: AgentTeamThreadRef; readonly projectRef?: AgentTeamProjectRef; readonly baseHandle: string }
+    }
+  } {
+    if (ephemeral !== true) return { handle, options: {} }
+    if (threadRef === undefined) return { handle, options: { ephemeral: { baseHandle: this.ephemeralBaseHandleOf(handle) } } }
+    const dispatch = ledger.resolveEphemeralDispatchThread(workspaceId, threadRef)
+    return {
+      handle: this.nextEphemeralHandle(workspaceId, ledger, handle),
+      options: { ephemeral: { threadRef: dispatch.threadRef, projectRef: dispatch.projectRef, baseHandle: handle } },
+    }
+  }
+
+  private ephemeralCreateResult(written: AgentTeamAddMemberResult): AgentTeamCreateEphemeralMemberResult {
+    return Object.freeze({ receipt: written.receipt, status: written.status, workspaceIds: written.workspaceIds })
+  }
+
+  private ephemeralTemplateOf(id: string | undefined): EphemeralMemberTemplate | undefined {
+    const wanted = (id ?? DEFAULT_EPHEMERAL_TEMPLATE_ID).trim()
+    return EPHEMERAL_MEMBER_TEMPLATES.find(template => template.id === wanted)
+  }
+
+  private ephemeralBaseHandleOf(handle: string): string {
+    return handle.replace(/-临时#\d+$/u, '') || handle
+  }
+
+  private nextEphemeralHandle(workspaceId: AgentTeamViewRequest['workspaceId'], ledger: AgentTeamLedger, base: string): string {
+    const normalize = (value: string): string => value.normalize('NFKC').trim().toLowerCase()
+    const taken = new Set(ledger.listMembers()
+      .filter(member => member.state !== 'inactive' && ledger.participatesIn(member.memberId, workspaceId))
+      .map(member => normalize(member.handle)))
+    for (let index = 1; ; index += 1) {
+      const candidate = `${base}-临时#${index}`
+      if (!taken.has(normalize(candidate))) return candidate
+    }
+  }
+
+  private touchEphemeralMember(memberId: AgentTeamMemberId): void {
+    const store = this.ephemeralStore
+    if (store === undefined || store.get(memberId) === undefined) return
+    void store.touch(memberId, new Date().toISOString()).catch((error: unknown) => {
+      this.ctx.logger.warn(`agent-team: could not record ephemeral Member activity: ${failureMessage(error)}`)
+    })
+  }
+
+  private startEphemeralMemberSweep(): void {
+    if (this.ephemeralArchiveTimer !== undefined) return
+    this.ephemeralArchiveTimer = setInterval(() => { void this.sweepIdleEphemeralMembers() }, EPHEMERAL_MEMBER_SWEEP_INTERVAL_MS)
+    this.ephemeralArchiveTimer.unref?.()
+  }
+
+  private async sweepIdleEphemeralMembers(): Promise<void> {
+    if (!this.accepting || this.ephemeralSweepActive) return
+    this.ephemeralSweepActive = true
+    try {
+      const store = this.ephemeralStore
+      const ledger = this.ledger
+      if (store === undefined || ledger === undefined) return
+      const idleMs = this.config.ephemeralMember.get().idleMs
+      const now = Date.now()
+      for (const scope of store.list()) {
+        if (!this.accepting) return
+        if (scope.archivedAt !== undefined) continue
+        const member = ledger.getMember(scope.memberId)
+        if (member === undefined) continue
+        if (member.state === 'archived') {
+          await store.markArchived(scope.memberId, new Date(now).toISOString())
+          continue
+        }
+        if (member.state !== 'enabled') continue
+        const lastActive = Date.parse(scope.lastActiveAt)
+        if (!Number.isFinite(lastActive) || now - lastActive < idleMs) continue
+        if (this.ephemeralMemberBusy(scope.memberId, member.sessionId)) continue
+        try {
+          await this.archiveMemberInternal({
+            requestId: `ephemeral-archive-${randomUUID()}` as AgentTeamRequestId,
+            memberId: scope.memberId,
+          }, {
+            authorize: () => {
+              if (this.ephemeralMemberBusy(scope.memberId, member.sessionId)) throw new Error(EPHEMERAL_ARCHIVE_BUSY)
+            },
+          })
+          await store.markArchived(scope.memberId, new Date().toISOString())
+        } catch (error) {
+          if (error instanceof Error && error.message === EPHEMERAL_ARCHIVE_BUSY) continue
+          this.ctx.logger.warn(`agent-team: could not auto-archive ephemeral Member '${scope.memberId}': ${failureMessage(error)}`)
+        }
+      }
+    } finally {
+      this.ephemeralSweepActive = false
+    }
+  }
+
+  private ephemeralMemberBusy(memberId: AgentTeamMemberId, sessionId: SessionId): boolean {
+    if (this.handles.get(memberId)?.agent.status === 'running') return true
+    if (this.runningAgents.has(sessionId)) return true
+    for (const wake of this.pendingTeamWakes.values()) {
+      if (wake.memberId === memberId) return true
+    }
+    return false
   }
 
   /** Commit suspended intent, then dispose the owned AgentHandle; the Session stays. */
@@ -2634,6 +2962,9 @@ export default class AgentTeam extends TypertRemoteService {
       // A replayed archive answers and converges the row as it stands: the
       // operation's own record is history, and a later resume owns the runtime.
       const current = ledger.getMember(request.memberId) ?? result.value.member
+      if (this.ephemeralStore?.get(request.memberId) !== undefined) {
+        await this.ephemeralStore.markArchived(request.memberId, new Date().toISOString())
+      }
       await this.convergeMemberEffects(current)
       return Object.freeze({ ...result.value, member: current })
     })
@@ -2648,6 +2979,12 @@ export default class AgentTeam extends TypertRemoteService {
   @Remote('promoteThread')
   async promoteThread(request: AgentTeamPromoteThreadRequest): Promise<AgentTeamPromoteThreadResult> {
     return this.promoteThreadAs(this.humanCall(request.workspaceId), request)
+  }
+
+  /** Human rename of one Thread's display title; the anchor Message and Task stay untouched. */
+  @Remote('renameThread')
+  async renameThread(request: AgentTeamRenameThreadRequest): Promise<AgentTeamRenameThreadResult> {
+    return this.renameThreadAs(this.humanCall(request.workspaceId), request)
   }
 
   /**
@@ -2699,7 +3036,24 @@ export default class AgentTeam extends TypertRemoteService {
   /** Human top-level start of a discussion or Task Thread. */
   @Remote('startThread')
   async startThread(request: AgentTeamStartThreadRequest): Promise<AgentTeamStartThreadResult> {
-    return this.startThreadAs(this.humanCall(request.workspaceId), request)
+    const { ephemeral, ...threadRequest } = request
+    const actor = this.humanCall(request.workspaceId)
+    const result = await this.startThreadAs(actor, threadRequest)
+    if (ephemeral === undefined) return result
+    const created = await this.createEphemeralMember({
+      ...ephemeral,
+      requestId: `${request.requestId}:ephemeral` as AgentTeamRequestId,
+      workspaceId: request.workspaceId,
+      threadRef: result.thread.threadRef,
+    })
+    await this.replyAs(actor, {
+      requestId: `${request.requestId}:ephemeral-reply` as AgentTeamRequestId,
+      workspaceId: request.workspaceId,
+      threadRef: result.thread.threadRef,
+      baseRevision: result.thread.revision,
+      body: `@${created.status.member.handle} 请参与本帖`,
+    })
+    return result
   }
 
   /** Human Main stream Message. Unread Main stream entries come back as a typed outcome. */
@@ -3140,7 +3494,7 @@ export default class AgentTeam extends TypertRemoteService {
   @Remote('view')
   view(request: AgentTeamViewRequest): AgentTeamView {
     this.requireWorkspace(request.workspaceId)
-    return this.requireLedger().view(request)
+    return this.withThreadTitleInView(this.requireLedger().view(request))
   }
 
   /** Agent-only start of a discussion or Task Thread; Project owners only. */
@@ -3234,6 +3588,11 @@ export default class AgentTeam extends TypertRemoteService {
     return this.promoteThreadAs(actor, request)
   }
 
+  /** Agent-only rename of one Thread's display title; Project owners and the current Task accountable only. */
+  async renameThreadForAgent(agent: Agent, request: AgentTeamRenameThreadRequest): Promise<AgentTeamRenameThreadResult> {
+    return this.renameThreadAs(this.memberCall(agent, request.workspaceId), request)
+  }
+
   /** Agent-only Task resolution: accept (in_review, never self-executed), close, reopen. */
   async changeTaskForAgent(agent: Agent, request: AgentTeamTaskRequest): Promise<AgentTeamTaskResult> {
     const actor = this.memberCall(agent, request.workspaceId)
@@ -3252,7 +3611,7 @@ export default class AgentTeam extends TypertRemoteService {
 
   taskBoardForAgent(agent: Agent, request: Omit<AgentTeamTaskBoardRequest, 'workspaceId'> & { readonly workspaceId?: WorkspaceId }): AgentTeamTaskBoard {
     const actor = this.memberActor(agent)
-    if (request.workspaceId === undefined) return this.requireLedger().memberTaskBoard(actor, request)
+    if (request.workspaceId === undefined) return this.withThreadTitleInBoard(this.requireLedger().memberTaskBoard(actor, request))
     this.requireAgentWorkspace(actor, request.workspaceId)
     return this.taskBoardAs(actor, { ...request, workspaceId: request.workspaceId })
   }
@@ -3303,7 +3662,7 @@ export default class AgentTeam extends TypertRemoteService {
   inboxForAgent(agent: Agent, request: { readonly workspaceId?: WorkspaceId; readonly limit?: number }): AgentTeamInbox {
     this.scheduleTaskReminderEvaluation()
     const actor = this.memberActor(agent)
-    if (request.workspaceId === undefined) return this.requireLedger().memberInbox(actor, request)
+    if (request.workspaceId === undefined) return this.withThreadTitleInInbox(this.requireLedger().memberInbox(actor, request))
     this.requireAgentWorkspace(actor, request.workspaceId)
     return this.inboxAs(actor, { ...request, workspaceId: request.workspaceId })
   }
@@ -3584,7 +3943,7 @@ export default class AgentTeam extends TypertRemoteService {
     const member = this.memberForAgent(agent)
     if (member === undefined) throw new Error('Agent is not an active Team Member')
     if (!this.requireLedger().participatesIn(member.memberId, request.workspaceId)) throw new Error('Member cannot view another Workspace')
-    const view = this.requireLedger().view({ ...request, includeWorkspaceDirectory: true }, member.memberId)
+    const view = this.withThreadTitleInView(this.requireLedger().view({ ...request, includeWorkspaceDirectory: true }, member.memberId))
     return Object.freeze({ ...view, workspaces: Object.freeze(view.workspaces.map(participation => {
       const title = this.ctx.workspaceRegistry.get(participation.workspaceId)?.title
       return title === undefined ? participation : Object.freeze({ ...participation, title })
@@ -3705,16 +4064,17 @@ export default class AgentTeam extends TypertRemoteService {
     const description = request.description.trim()
     if (description === '') throw new Error('a Member the manager creates needs a description of its standing')
     await this.assertNewManagerModelRoute(agent, request.requestId, request.model)
+    const ephemeral = this.ephemeralCreateOptions(this.requireLedger(), request.workspaceId, request.handle, request.ephemeral, request.threadRef)
     const written = await write.commit(authorize => this.addMemberInternal({
       requestId: request.requestId,
       workspaceId: request.workspaceId,
-      handle: request.handle,
+      handle: ephemeral.handle,
       description,
       presetId: MEMBER_SESSION_PRESET_ID,
       ...(request.model === undefined ? {} : { model: request.model }),
       ...(request.capabilities === undefined ? {} : { capabilities: request.capabilities }),
       projectRefs: [],
-    }, { modelValidated: true, authorize }))
+    }, { modelValidated: true, authorize, ...ephemeral.options }))
     return Object.freeze({
       requestId: request.requestId,
       outcome: 'committed' as const,
@@ -4028,6 +4388,9 @@ export default class AgentTeam extends TypertRemoteService {
       readonly description: string
       readonly model?: string | undefined
       readonly projectRef?: AgentTeamProjectRef | undefined
+      /** Create a one-off temporary Member; with `threadRef` it is dispatched into that Thread. */
+      readonly ephemeral?: boolean | undefined
+      readonly threadRef?: AgentTeamThreadRef | undefined
     },
   ): Promise<{
     readonly requestId: AgentTeamRequestId
@@ -4036,6 +4399,7 @@ export default class AgentTeam extends TypertRemoteService {
     readonly handle: string
     readonly workspaceId: WorkspaceId
     readonly model: string
+    readonly ephemeral: boolean
   }> {
     const caller = this.authorizeDelegatedStaffing(agent, request.workspaceId, 'create_member')
     const description = request.description.trim()
@@ -4051,19 +4415,20 @@ export default class AgentTeam extends TypertRemoteService {
       ? parseModelRouteString(request.model ?? this.defaultHireModelRoute()) ?? { provider: 'default', model: 'default' }
       : await this.resolveDelegatedHireModel(request.model)
     const authorize = () => { this.authorizeDelegatedStaffing(agent, request.workspaceId, 'create_member') }
+    const ephemeral = this.ephemeralCreateOptions(ledger, request.workspaceId, request.handle, request.ephemeral, request.threadRef)
     const written = await this.addMemberInternal({
       requestId: request.requestId,
       workspaceId: request.workspaceId,
-      handle: request.handle,
+      handle: ephemeral.handle,
       description,
       presetId: MEMBER_SESSION_PRESET_ID,
       model,
       projectRefs: [],
-    }, { modelValidated: true, authorize })
+    }, { modelValidated: true, authorize, ...ephemeral.options })
     const resolvedModel = written.status.member.model === undefined
       ? `${model.provider}/${model.model}`
       : `${written.status.member.model.provider}/${written.status.member.model.model}`
-    if (request.projectRef !== undefined) {
+    if (request.projectRef !== undefined && request.ephemeral !== true) {
       try {
         await this.postMainMessageAs(this.memberReadActor(agent, request.workspaceId), {
           requestId: `${request.requestId}:announce` as AgentTeamRequestId,
@@ -4081,6 +4446,7 @@ export default class AgentTeam extends TypertRemoteService {
       outcome: 'committed' as const,
       memberRef: written.status.member.memberId,
       handle: written.status.member.handle,
+      ephemeral: request.ephemeral === true,
       workspaceId: request.workspaceId,
       model: resolvedModel,
     })
@@ -4370,6 +4736,50 @@ export default class AgentTeam extends TypertRemoteService {
     return result.value
   }
 
+  /**
+   * Write one display title outside the ledger. Authorization and Project
+   * activity are checked against the live ledger before the private table
+   * write; the in-memory overlay advances only after durability, so a failed
+   * write leaves every read surface on the old title.
+   */
+  private async renameThreadAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamRenameThreadRequest): Promise<AgentTeamRenameThreadResult> {
+    const context = this.requireLedger().renameThreadContext(actor, request.workspaceId, request)
+    const title = normalizeThreadTitle(request.title)
+    const threadRef = context.thread.threadRef
+    const run = this.titleWriteTail.then(async () => {
+      const store = this.titleStore
+      if (store === undefined) throw new Error('agent-team service is not initialized')
+      const existing = this.threadTitleRecords.get(threadRef)
+      if (existing?.title === title) return this.renameResult(existing)
+      const record: AgentTeamThreadTitleRecord = Object.freeze({
+        threadRef,
+        title,
+        revision: this.titleEpoch + 1,
+        updatedAt: new Date().toISOString(),
+      })
+      await store.put(record)
+      this.threadTitleRecords.set(threadRef, record)
+      this.titleEpoch = record.revision
+      this.emitChanged([
+        { kind: 'workspace', workspaceId: request.workspaceId },
+        { kind: 'project', projectRef: context.projectRef },
+        { kind: 'thread', threadRef },
+      ])
+      return this.renameResult(record)
+    })
+    this.titleWriteTail = run.then(() => undefined, () => undefined)
+    return run
+  }
+
+  private renameResult(record: AgentTeamThreadTitleRecord): AgentTeamRenameThreadResult {
+    return Object.freeze({
+      threadRef: record.threadRef,
+      title: record.title,
+      revision: record.revision,
+      updatedAt: record.updatedAt,
+    })
+  }
+
   private async transferTaskAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamTransferTaskRequest): Promise<AgentTeamTransferTaskResult> {
     const result = await this.requireLedger().transferTask({ ...request, actor })
     this.emitCommittedOutcome(result)
@@ -4382,19 +4792,21 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   private mainStreamHistoryAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamMainStreamHistoryRequest): AgentTeamMainStreamHistory {
-    return this.requireLedger().mainStreamHistory(actor, request)
+    const history = this.requireLedger().mainStreamHistory(actor, request)
+    const entries = this.withThreadTitleInMainEntries(history.entries)
+    return entries === history.entries ? history : Object.freeze({ ...history, entries })
   }
 
   private taskBoardAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamTaskBoardRequest): AgentTeamTaskBoard {
-    return this.requireLedger().taskBoard(actor, request)
+    return this.withThreadTitleInBoard(this.requireLedger().taskBoard(actor, request))
   }
 
   private inboxAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamInboxRequest): AgentTeamInbox {
-    return this.requireLedger().inbox(actor, request)
+    return this.withThreadTitleInInbox(this.requireLedger().inbox(actor, request))
   }
 
   private threadHistoryAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamThreadHistoryRequest): AgentTeamThreadHistory {
-    return this.withWorkerStates(this.requireLedger().threadHistory(actor, request))
+    return this.withWorkerStates(this.withThreadTitleInThreadHistory(this.requireLedger().threadHistory(actor, request)))
   }
 
   private async changeTaskAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamTaskRequest): Promise<AgentTeamLedgerResult<AgentTeamTaskResult>> {
@@ -4408,7 +4820,12 @@ export default class AgentTeam extends TypertRemoteService {
   ): Promise<AgentTeamThreadReadOutcome> {
     const result = await this.requireLedger().readThread({ ...request, actor }, select)
     this.committedValue(result)
-    return result
+    if (result.committed) {
+      const value = this.withThreadTitleInThreadRead(result.value)
+      return value === result.value ? result : { value, committed: true }
+    }
+    const value = this.withThreadTitleInThreadRead(result.value)
+    return value === result.value ? result : { value, committed: false }
   }
 
   private committedValue<T extends { readonly receipt?: AgentTeamOperationReceipt }>(
@@ -4466,7 +4883,9 @@ export default class AgentTeam extends TypertRemoteService {
     select?: (read: AgentTeamMainStreamReadResult) => number,
   ): Promise<AgentTeamMainStreamReadResult> {
     const result = await this.requireLedger().readMainStream({ ...request, actor }, select)
-    return this.committedValue(result)
+    const read = this.committedValue(result)
+    const entries = this.withThreadTitleInMainEntries(read.entries)
+    return entries === read.entries ? read : Object.freeze({ ...read, entries })
   }
 
   /** Read one Message back verbatim, whoever is asking. */
@@ -4954,6 +5373,25 @@ export default class AgentTeam extends TypertRemoteService {
    * stale applied-record left behind by a torn-down surface.
    */
   private memberStatus(member: AgentTeamAgentMember): AgentTeamAgentMemberStatus {
+    const base = this.memberStatusBase(member)
+    const scope = this.ephemeralStore?.get(member.memberId)
+    return scope === undefined ? base : Object.freeze({ ...base, ephemeral: Object.freeze(this.publicEphemeralScope(scope)) })
+  }
+
+  private publicEphemeralScope(scope: AgentTeamEphemeralMemberScope): NonNullable<AgentTeamAgentMemberStatus['ephemeral']> {
+    return Object.freeze({
+      threadRef: scope.threadRef,
+      projectRef: scope.projectRef,
+      ...(scope.sourceMemberId === undefined ? {} : { sourceMemberId: scope.sourceMemberId }),
+      ...(scope.templateId === undefined ? {} : { templateId: scope.templateId }),
+      baseHandle: scope.baseHandle,
+      createdAt: scope.createdAt,
+      lastActiveAt: scope.lastActiveAt,
+      ...(scope.archivedAt === undefined ? {} : { archivedAt: scope.archivedAt }),
+    })
+  }
+
+  private memberStatusBase(member: AgentTeamAgentMember): AgentTeamAgentMemberStatus {
     if (member.state !== 'enabled') {
       return Object.freeze({ member, availability: member.state, presence: 'unavailable', capabilityState: 'pending' })
     }
@@ -7671,13 +8109,14 @@ export default class AgentTeam extends TypertRemoteService {
       this.ctx.logger.debug(`agent-team: Team Inbox notice not attempted for ${this.memberScope(member.memberId, agent.id)} cause ${this.notificationCauseText(cause)}: the Member is ${member.state}`)
       return
     }
+    this.adoptEphemeralThread(member)
     const events = agent.status === 'idle' ? logEventsOf(agent) : undefined
     // A certain swap (the oversize ceiling needs no measurement) must run the
     // wake gate exactly like a generation that still needs pricing: both are
     // decided before anything is delivered into the Session they retire.
     const cheapAction = this.wakePlan(events).action
     const atWake = agent.status === 'idle' && (this.contextManagement.isTransitioning(member.memberId)
-      || cheapAction === 'measure-context' || cheapAction === 'recycle')
+      || cheapAction === 'measure-context' || cheapAction === 'recycle' || this.needsEphemeralShift(member))
     if (atWake) {
       void this.notifyMemberAtWake(member.memberId, agent, cause, sequenced)
       return
@@ -7686,6 +8125,86 @@ export default class AgentTeam extends TypertRemoteService {
     // the successor's rederived Inbox carries these same durable facts.
     if (this.contextManagement.isTransitioning(member.memberId)) return
     this.deliverInboxNotice(agent, member, cause, sequenced)
+  }
+
+  /** Whether a Member-wide temporary must start its next wake from a clean context. */
+  private needsEphemeralShift(member: AgentTeamAgentMember): boolean {
+    const store = this.ephemeralStore
+    const scope = store?.get(member.memberId)
+    if (store === undefined || scope === undefined || scope.threadRef !== undefined || scope.archivedAt !== undefined) return false
+    // No Thread worked yet means the generation is already clean (the switch or
+    // the creation spent that swap), so the first wake adopts its Thread instead.
+    if (scope.lastThreadRef === undefined) return false
+    const newest = this.newestNotifiedThread(member.memberId)
+    return newest !== undefined && newest !== scope.lastThreadRef
+  }
+
+  /**
+   * A Member-wide temporary that has not worked a Thread yet records the Thread it is
+   * woken for. Its context is already clean, so this wake spends no swap; every later
+   * wake for another Thread resets the context through the wake gate.
+   */
+  private adoptEphemeralThread(member: AgentTeamAgentMember): void {
+    const store = this.ephemeralStore
+    const scope = store?.get(member.memberId)
+    if (store === undefined || scope === undefined || scope.threadRef !== undefined || scope.archivedAt !== undefined || scope.lastThreadRef !== undefined) return
+    const threadRef = this.newestNotifiedThread(member.memberId)
+    if (threadRef === undefined) return
+    try {
+      void this.enqueueLifecycle(member.memberId, async () => {
+        const current = store.get(member.memberId)
+        if (current === undefined || current.threadRef !== undefined || current.archivedAt !== undefined || current.lastThreadRef !== undefined) return
+        await store.put({ ...current, lastThreadRef: threadRef })
+      }).catch((error: unknown) => {
+        this.ctx.logger.warn(`agent-team: could not record the Thread temporary Member '${member.handle}' was woken for: ${failureMessage(error)}`)
+      })
+    } catch {
+      // The Host stopped accepting; a later wake records the Thread.
+    }
+  }
+
+  /** The Thread carrying the newest unread fact for a Member, or undefined when it has none. */
+  private newestNotifiedThread(memberId: AgentTeamMemberId): AgentTeamThreadRef | undefined {
+    let newest: AgentTeamThreadRef | undefined
+    let newestSequence = -1
+    for (const { item } of this.requireLedger().notificationSnapshot(memberId).threads) {
+      if (item.newestSequence > newestSequence) {
+        newestSequence = item.newestSequence
+        newest = item.thread.threadRef
+      }
+    }
+    return newest
+  }
+
+  /**
+   * A Member-wide temporary woken for a Thread other than the one it last worked in starts
+   * that Thread from a clean context: the wake gate spends one generation swap here, and the
+   * successor rederives the same durable facts. The shift is recorded before the swap so the
+   * successor cannot start a second reset, and dropped again when the swap did not run, so a
+   * later idle wake retries it instead of losing it.
+   */
+  private async applyEphemeralShift(member: AgentTeamAgentMember): Promise<void> {
+    const store = this.ephemeralStore
+    const scope = store?.get(member.memberId)
+    if (store === undefined || scope === undefined || scope.threadRef !== undefined || scope.archivedAt !== undefined) return
+    if (scope.lastThreadRef === undefined) return
+    const threadRef = this.newestNotifiedThread(member.memberId)
+    if (threadRef === undefined || threadRef === scope.lastThreadRef) return
+    const memberId = member.memberId
+    try {
+      await store.put({ ...scope, lastThreadRef: threadRef })
+      const swapped = await this.recycleMember({ requestId: `ephemeral-thread-${randomUUID()}` as AgentTeamRequestId, workspaceId: member.workspaceId, memberId })
+      if (swapped.outcome === 'recycled') return
+      this.ctx.logger.warn(`agent-team: temporary Member '${member.handle}' kept its context for Thread '${threadRef}': ${swapped.reason ?? 'the generation swap did not run'}`)
+      await store.put(scope)
+    } catch (error) {
+      this.ctx.logger.warn(`agent-team: could not reset temporary Member '${memberId}' for Thread '${threadRef}': ${failureMessage(error)}`)
+      try {
+        await store.put(scope)
+      } catch {
+        // The shift stays unrecorded; the next idle wake retries the reset.
+      }
+    }
   }
 
   private async notifyMemberAtWake(memberId: AgentTeamMemberId, agent: Agent, cause: NotificationCause, sequenced: boolean): Promise<void> {
@@ -8007,9 +8526,120 @@ export default class AgentTeam extends TypertRemoteService {
    * The cursor domain of one scope: presence scopes count process-local edge wakes, every other scope compares against the ledger position of the newest shared-projection commit.
    * Keeping them separate stops a presence edge from invalidating a projection subscriber.
    */
+  /** The current display title override for one Thread, if a rename was stored. */
+  private threadTitleOf(threadRef: AgentTeamThreadRef): string | undefined {
+    return this.threadTitleRecords.get(threadRef)?.title
+  }
+
+  private withThreadTitle(thread: AgentTeamThread): AgentTeamThread {
+    const title = this.threadTitleOf(thread.threadRef)
+    if (title === undefined || thread.title === title) return thread
+    return Object.freeze({ ...thread, title })
+  }
+
+  private withThreadTitleInCard(card: AgentTeamMainThreadCard): AgentTeamMainThreadCard {
+    const title = this.threadTitleOf(card.threadRef)
+    if (title === undefined || card.anchor.preview === title) return card
+    return Object.freeze({ ...card, anchor: Object.freeze({ ...card.anchor, preview: title }) })
+  }
+
+  private withThreadTitleInMainEntries(entries: readonly AgentTeamMainTimelineEntry[]): readonly AgentTeamMainTimelineEntry[] {
+    if (this.threadTitleRecords.size === 0) return entries
+    let changed = false
+    const next = entries.map(entry => {
+      if (entry.kind !== 'thread-card') return entry
+      const card = this.withThreadTitleInCard(entry.card)
+      if (card === entry.card) return entry
+      changed = true
+      return Object.freeze({ ...entry, card })
+    })
+    return changed ? Object.freeze(next) : entries
+  }
+
+  private withThreadTitleInInboxItem(item: AgentTeamInboxItem): AgentTeamInboxItem {
+    const title = this.threadTitleOf(item.thread.threadRef)
+    if (title === undefined) return item
+    return Object.freeze({ ...item, thread: this.withThreadTitle(item.thread), previewText: title })
+  }
+
+  private withThreadTitleInInbox(inbox: AgentTeamInbox): AgentTeamInbox {
+    if (this.threadTitleRecords.size === 0) return inbox
+    const items = inbox.items.map(item => this.withThreadTitleInInboxItem(item))
+    const recent = inbox.recent.map(item => this.withThreadTitleInInboxItem(item))
+    if (items.every((item, index) => item === inbox.items[index]) && recent.every((item, index) => item === inbox.recent[index])) return inbox
+    return Object.freeze({ ...inbox, items: Object.freeze(items), recent: Object.freeze(recent) })
+  }
+
+  private withThreadTitleInBoardItem(item: AgentTeamTaskBoardItem): AgentTeamTaskBoardItem {
+    const title = this.threadTitleOf(item.threadRef)
+    if (title === undefined || item.subject === title) return item
+    return Object.freeze({ ...item, subject: title })
+  }
+
+  private withThreadTitleInBoard(board: AgentTeamTaskBoard): AgentTeamTaskBoard {
+    if (this.threadTitleRecords.size === 0) return board
+    const open = board.open.map(item => this.withThreadTitleInBoardItem(item))
+    const finished = board.finished.map(item => this.withThreadTitleInBoardItem(item))
+    if (open.every((item, index) => item === board.open[index]) && finished.every((item, index) => item === board.finished[index])) return board
+    return Object.freeze({ ...board, open: Object.freeze(open), finished: Object.freeze(finished) })
+  }
+
+  private withThreadTitleInTaskCards(taskCards: readonly AgentTeamThreadTaskCard[]): readonly AgentTeamThreadTaskCard[] {
+    let changed = false
+    const next = taskCards.map(entry => {
+      const card = this.withThreadTitleInCard(entry.card)
+      if (card === entry.card) return entry
+      changed = true
+      return Object.freeze({ ...entry, card: card as AgentTeamThreadTaskCard['card'] })
+    })
+    return changed ? Object.freeze(next) : taskCards
+  }
+
+  private withThreadTitleInThreadHistory(history: AgentTeamThreadHistory): AgentTeamThreadHistory {
+    const thread = this.withThreadTitle(history.thread)
+    const taskCards = history.taskCards === undefined ? undefined : this.withThreadTitleInTaskCards(history.taskCards)
+    if (thread === history.thread && taskCards === history.taskCards) return history
+    return Object.freeze({ ...history, thread, ...(taskCards === undefined ? {} : { taskCards }) })
+  }
+
+  private withThreadTitleInThreadRead<T extends { readonly thread: AgentTeamThread }>(read: T): T {
+    const thread = this.withThreadTitle(read.thread)
+    return thread === read.thread ? read : Object.freeze({ ...read, thread })
+  }
+
+  private withThreadTitleInResolvedThreadRefs(result: AgentTeamResolveThreadRefsResult): AgentTeamResolveThreadRefsResult {
+    if (this.threadTitleRecords.size === 0) return result
+    let changed = false
+    const resolved = result.resolved.map((item: AgentTeamResolvedThreadRef) => {
+      const title = this.threadTitleOf(item.threadRef)
+      if (title === undefined || item.title === title) return item
+      changed = true
+      return Object.freeze({ ...item, title })
+    })
+    return changed ? Object.freeze({ resolved: Object.freeze(resolved) }) : result
+  }
+
+  private withThreadTitleInView(view: AgentTeamView): AgentTeamView {
+    if (this.threadTitleRecords.size === 0) return view
+    let changed = false
+    const threads = view.threads.map(thread => {
+      const next = this.withThreadTitle(thread)
+      if (next !== thread) changed = true
+      return next
+    })
+    const items = view.items.map(item => {
+      const thread = this.withThreadTitle(item.thread)
+      if (thread === item.thread) return item
+      changed = true
+      return Object.freeze({ ...item, thread })
+    })
+    if (!changed) return view
+    return Object.freeze({ ...view, threads: Object.freeze(threads), items: Object.freeze(items) })
+  }
+
   private changeVersionOf(scope: AgentTeamChangeScope | undefined): number {
     if (scope?.kind === 'presence') return this.presenceEpoch
-    return this.ledger?.projectionSequence() ?? 0
+    return (this.ledger?.projectionSequence() ?? 0) + this.titleEpoch
   }
 
   private validateChangeScope(scope: AgentTeamChangeScope | undefined): AgentTeamChangeScope | undefined {

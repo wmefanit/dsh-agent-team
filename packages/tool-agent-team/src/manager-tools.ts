@@ -1,5 +1,5 @@
 import { projectRefOf, service } from './host-access.ts'
-import type { AgentTeamMemberId, AgentTeamModelSelection, AgentTeamManagerSessionEvidenceFailureKind, AgentTeamManagerSessionEvidenceLocator, AgentTeamManagerSessionEvidenceState, AgentTeamMemberCapabilities, AgentTeamOwnedProject, AgentTeamRequestId, AgentTeamProjectRef } from '@contexera/dsh-agent-team/types'
+import type { AgentTeamMemberId, AgentTeamModelSelection, AgentTeamManagerSessionEvidenceFailureKind, AgentTeamManagerSessionEvidenceLocator, AgentTeamManagerSessionEvidenceState, AgentTeamMemberCapabilities, AgentTeamOwnedProject, AgentTeamRequestId, AgentTeamProjectRef, AgentTeamThreadRef } from '@contexera/dsh-agent-team/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { memberCreateOutput, memberStateOutput, memberUpdateOutput, memberWorkspaceOutput, projectCreateOutput,
@@ -186,6 +186,8 @@ export const memberCreate = defineTool({
       tools: { type: 'object', additionalProperties: false, properties: { allow: { type: 'array', items: { type: 'string' } } } },
       skills: { type: 'object', additionalProperties: false, properties: { allow: { type: 'array', items: { type: 'string' } } } },
     }, description: 'Optional durable capability intent; absent means the full standard surface. Unknown names drop with a warning rather than failing the write.' },
+    ephemeral: { type: 'boolean', description: 'Create a one-off temporary Member instead of a permanent one: no private memory, no Main stream broadcast, archived after the idle window. With threadRef it is dispatched into that Thread as 角色-临时#N; without one it is a Member-wide temporary the Human can switch back to permanent.' },
+    threadRef: { type: 'string', description: 'With ephemeral: the existing Thread (thread:...) the temporary is dispatched into. Omit for a Member-wide temporary.' },
     requestId: { type: 'string', description: 'Your own idempotency key for this write. Omit it and the Host derives one per call — but then a lost answer cannot be retried by id, so read back with team_overview instead.' },
   },
   output: memberCreateOutput,
@@ -193,7 +195,7 @@ export const memberCreate = defineTool({
     const agent = exec.agent
     if (agent === undefined) throw new Error('member_create requires an Agent session')
     const host = service(agent)
-    const args = blankToAbsent(rawArgs, ['requestId', 'capabilities'])
+    const args = blankToAbsent(rawArgs, ['requestId', 'capabilities', 'threadRef'])
     const result = await host.managerCreateMemberForAgent(agent, {
       requestId: (args.requestId as AgentTeamRequestId | undefined) ?? requestId(agent.id, exec.callId),
       workspaceId: args.workspaceId as WorkspaceId,
@@ -201,6 +203,8 @@ export const memberCreate = defineTool({
       description: args.description,
       model: args.model as AgentTeamModelSelection,
       ...(args.capabilities === undefined ? {} : { capabilities: args.capabilities as AgentTeamMemberCapabilities }),
+      ...(args.ephemeral === true ? { ephemeral: true } : {}),
+      ...(args.threadRef === undefined ? {} : { threadRef: args.threadRef as AgentTeamThreadRef }),
     })
     return {
       requestId: result.requestId, outcome: result.outcome,

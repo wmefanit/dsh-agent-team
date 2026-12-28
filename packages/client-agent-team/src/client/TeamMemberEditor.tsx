@@ -1,6 +1,6 @@
 import { useId, useState } from 'react'
 import type { AgentTeamClientMemberStatus, AgentTeamModelSelection } from '@contexera/dsh-agent-team/types'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TeamSidebarProps } from './slots.ts'
 import { ModelPickerField, sameModel } from './MemberModelPicker.tsx'
 import { TeamMemberAvatar } from './TeamMemberAvatar.tsx'
@@ -79,12 +79,65 @@ export function MemberRecycleSection({ status, recycleMember, disabled, t }: {
 }
 
 
-export function AgentEditorDialog({ status, workspaceId, delegatedStaffing, updateMember, recycleMember, loadModels, loadMemberReminders, cancelMemberReminder, loadWorkerRuns, stopWorker, inspectWorker, onCommitted, onClose, t }: {
+/**
+ * The Human's switch between an ordinary Member and a Member-wide temporary.
+ * Turning it on spends one generation swap, so the Member starts from a clean
+ * context; the Host refuses the switch while the Member is busy and the reason
+ * is shown as it arrived. A Thread temporary keeps its dispatch record and
+ * offers no switch.
+ */
+export function MemberEphemeralSection({ status, setMemberEphemeral, onCommitted, t }: {
+  readonly status: AgentTeamClientMemberStatus
+  readonly setMemberEphemeral: TeamSidebarProps['setMemberEphemeral']
+  readonly onCommitted: () => Promise<void> | void
+  readonly t: TeamSidebarProps['t']
+}) {
+  const [pending, setPending] = useState(false)
+  const [outcome, setOutcome] = useState<{ text: string; failure: boolean }>()
+  const scope = status.ephemeral
+  if (scope?.threadRef !== undefined) {
+    return <p className={createCss.notice} data-team-member-ephemeral="thread">{t('ephemeralSwitchThreadOnly', { thread: scope.threadRef })}</p>
+  }
+  const on = scope !== undefined
+  const toggle = async (next: boolean): Promise<void> => {
+    if (pending) return
+    setPending(true)
+    setOutcome(undefined)
+    try {
+      const result = await setMemberEphemeral({
+        requestId: mintRequestId(),
+        workspaceId: status.member.workspaceId,
+        memberId: status.member.memberId,
+        ephemeral: next,
+      })
+      if (!result.ok) {
+        setOutcome({ text: result.error.message, failure: true })
+        return
+      }
+      await onCommitted()
+      setOutcome({ text: next ? t('ephemeralSwitchOn') : t('ephemeralSwitchOff'), failure: false })
+    } catch (cause) {
+      setOutcome({ text: cause instanceof Error ? cause.message : String(cause), failure: true })
+    } finally {
+      setPending(false)
+    }
+  }
+  return (
+    <div className={createCss.section} role="group" aria-label={t('ephemeralSwitchTitle')} data-team-member-ephemeral>
+      <Switch checked={on} label={t('ephemeralSwitchTitle')} disabled={pending} onChange={next => { void toggle(next) }} />
+      <p className={createCss.notice}>{t('ephemeralSwitchHint')}</p>
+      {outcome !== undefined && <p className={outcome.failure ? createCss.error : createCss.notice} role={outcome.failure ? 'alert' : 'status'}>{outcome.text}</p>}
+    </div>
+  )
+}
+
+export function AgentEditorDialog({ status, workspaceId, delegatedStaffing, updateMember, recycleMember, setMemberEphemeral, loadModels, loadMemberReminders, cancelMemberReminder, loadWorkerRuns, stopWorker, inspectWorker, onCommitted, onClose, t }: {
   readonly status: AgentTeamClientMemberStatus
   readonly workspaceId?: string
   readonly delegatedStaffing?: TeamSidebarProps['delegatedStaffing']
   readonly updateMember: TeamSidebarProps['updateMember']
   readonly recycleMember: TeamSidebarProps['recycleMember']
+  readonly setMemberEphemeral: TeamSidebarProps['setMemberEphemeral']
   readonly loadModels: TeamSidebarProps['loadModels']
   readonly loadMemberReminders: TeamSidebarProps['loadMemberReminders']
   readonly cancelMemberReminder: TeamSidebarProps['cancelMemberReminder']
@@ -144,6 +197,7 @@ export function AgentEditorDialog({ status, workspaceId, delegatedStaffing, upda
           onDescriptionChange={value => { setDescription(value); invalidate() }} />
         <ModelPickerField model={model} onModelChange={choice => { invalidate(); setModel(choice) }} loadModels={loadModels} disabled={saving} t={t} />
       </form>
+      <MemberEphemeralSection status={status} setMemberEphemeral={setMemberEphemeral} onCommitted={onCommitted} t={t} />
       {/* Outside the form: a generation swap is its own write, never part of the profile save. */}
       {delegatedStaffing !== undefined && (
         <MemberDelegatedStaffingSection

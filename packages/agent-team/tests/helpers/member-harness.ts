@@ -209,12 +209,16 @@ export interface RealHarnessOptions {
   readonly isolatedPresetRealm?: boolean
   /** Add a stub `bash` tool to the `team-member` preset, for a Member whose surface must hold a shell. */
   readonly memberShellTool?: boolean
+  /** Add an on-demand proxy that dispatches through the real tool runtime. */
+  readonly memberCapabilityTool?: boolean
   /** Add a stub file-reading tool of this name to the `team-member` preset, without a shell. */
   readonly memberReadTool?: 'read' | 'read_image'
   /** Override the wake-recycle thresholds for tests that drive the size ceiling without writing tens of thousands of real events. */
   readonly wakeRecycle?: Partial<{ enabled: boolean; idleMs: number; minContextTokens: number; maxEvents: number }>
   /** Override the missing-report reminder switch for tests. */
   readonly missingReportNudge?: Partial<{ enabled: boolean }>
+  /** Override the idle window that auto-archives ephemeral Members. */
+  readonly ephemeralMember?: Partial<{ idleMs: number }>
 }
 
 export async function realHarness(
@@ -332,6 +336,31 @@ export async function realHarness(
         '',
       ].join('\n'))
     }
+    // Keep the external capability protocol in the fixture, not a dependency
+    // on a locally installed persona plugin. Inner calls use the real guards.
+    const capabilityToolStub = join(root, 'capability-tool-stub.mjs')
+    if (options?.memberCapabilityTool) {
+      await writeFile(capabilityToolStub, [
+        "export const name = 'test-capability-tool'",
+        "export const inject = ['tools']",
+        'export function apply(scope) {',
+        '  scope.effect(() => scope.tools.register({',
+        "    name: 'capability',",
+        "    description: 'On-demand tool fixture',",
+        "    parameters: { type: 'object', properties: { action: { type: 'string' }, name: { type: 'string' }, args: { type: 'object' } }, additionalProperties: false },",
+        "    output: { schema: { type: 'object' }, render: (_args, value) => value.content },",
+        '    async execute(args, exec) {',
+        '      const batch = await scope.tools.execute({',
+        '        calls: [{ type: "tool-call", id: `${exec.callId}:inner`, name: args.name, arguments: JSON.stringify(args.args ?? {}) }],',
+        '        agent: exec.agent, signal: exec.signal,',
+        '      })',
+        '      return { content: batch.results.flatMap(item => item.result.content) }',
+        '    },',
+        '  }))',
+        '}',
+        '',
+      ].join('\n'))
+    }
     // A stand-in for a shipped file-reading tool row: only its name matters to
     // the Host, which gates message attachment paths on the Member holding a
     // file-reading or shell tool.
@@ -365,6 +394,7 @@ export async function realHarness(
       { id: 'tool-registry-native', name: '@deepseek-ai/dsh-tool-registry-native' },
       { id: 'team-tools', name: '@contexera/dsh-agent-team/tools', config: { only: MEMBER_TEAM_TOOLS } },
       ...options?.memberShellTool ? [{ id: 'shell-tool', name: pathToFileURL(shellToolStub).href }] : [],
+      ...options?.memberCapabilityTool ? [{ id: 'capability-tool', name: pathToFileURL(capabilityToolStub).href }] : [],
       ...options?.memberReadTool !== undefined ? [{ id: 'read-tool', name: pathToFileURL(readToolStub).href }] : [],
       TEAM_SKILLS_PRESET_ROW,
       { id: 'compaction', name: 'cordis:group', group: true, isolate: { compaction: true }, config: [
@@ -476,9 +506,10 @@ export async function realHarness(
     ctx.provide('workspaceController', workspaceController)
     // A spec that replays a ledger an older build wrote seeds the domain here, before Team boots over it.
     if (seed !== undefined) await seed(ctx, workspaceId)
-    teamFiber = await ctx.plugin(AgentTeam, options?.wakeRecycle === undefined && options?.missingReportNudge === undefined ? undefined : {
+    teamFiber = await ctx.plugin(AgentTeam, options?.wakeRecycle === undefined && options?.missingReportNudge === undefined && options?.ephemeralMember === undefined ? undefined : {
       ...options?.wakeRecycle === undefined ? {} : { wakeRecycle: { ...options.wakeRecycle } },
       ...options?.missingReportNudge === undefined ? {} : { missingReportNudge: { ...options.missingReportNudge } },
+      ...options?.ephemeralMember === undefined ? {} : { ephemeralMember: { ...options.ephemeralMember } },
     })
     return { ctx, workspaceId, root, checkout, workspaces, workspaceStatus, workspaceController, teamFiber, archived, archiveFailures, presets: ctx.agentPresets as TestablePresets, pressureState, jobsState, human: new TestHuman(ctx, workspaceId), close }
   } catch (initError) {

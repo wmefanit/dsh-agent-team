@@ -12,6 +12,7 @@ import type {
   AgentTeamModelSelection,
   AgentTeamOwnedProject,
   AgentTeamProjectRef,
+  AgentTeamThreadRef,
   AgentTeamRequestId,
 } from "./entities.ts"
 import type { AgentTeamMemberEffect } from "./membership-requests.ts"
@@ -264,6 +265,9 @@ export interface AgentTeamManagerMemberCreateRequest {
   /** Creation always names a route, validated against the model controller's model catalog. */
   readonly model: AgentTeamModelSelection
   readonly capabilities?: AgentTeamMemberCapabilities
+  /** Create a one-off temporary Member; with `threadRef` it is dispatched into that Thread. */
+  readonly ephemeral?: boolean
+  readonly threadRef?: AgentTeamThreadRef
 }
 
 /** A created Member with the participation set the Host seeded and its live standing after the write. */

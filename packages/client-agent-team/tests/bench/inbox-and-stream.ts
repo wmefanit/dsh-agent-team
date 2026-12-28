@@ -237,6 +237,16 @@ export function createInboxAndStreamDouble(options?: {
     wakeAll()
   }
 
+  const updateInboxThreadTitle = (threadRef: string, title: string): void => {
+    const patch = <T extends Record<string, unknown>>(item: T): T => {
+      const thread = item.thread as { threadRef?: string } | undefined
+      if (thread?.threadRef !== threadRef) return item
+      return { ...item, thread: { ...thread, title }, ...(Object.hasOwn(item, 'previewText') ? { previewText: title } : {}) }
+    }
+    inboxRows = inboxRows.map(row => ({ ...row, item: patch(row.item) }))
+    mainInboxRows = mainInboxRows.map(row => patch(row))
+  }
+
   return {
     connection,
     changes,
@@ -256,6 +266,7 @@ export function createInboxAndStreamDouble(options?: {
     inbox,
     seedInbox,
     seedMainInbox,
+    updateInboxThreadTitle,
     getMainEntries: () => mainEntries,
     setMainEntries: (next: MainStreamSeedEntry[]) => { mainEntries = next },
     clearInboxForThread: (threadRef: string | undefined) => {

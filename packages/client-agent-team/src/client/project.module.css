@@ -69,6 +69,11 @@
   outline-offset: 2px;
 }
 
+/* The count rides the tab label without changing the tab's accessible name. */
+.tabCount {
+  margin-left: 4px;
+}
+
 /* The same facts re-sorted by state; it borrows the timeline's scroll seat and is the one place that may outgrow the 880px
    reading column, since four status columns are a scanning surface. */
 .board {
@@ -301,6 +306,10 @@
   white-space: nowrap;
 }
 
+.panelTitleEdit {
+  flex: none;
+}
+
 .panelBody {
   flex: 1;
   min-height: 0;
@@ -342,6 +351,11 @@
     position: relative;
     width: auto;
   }
+
+  /* Narrow widths cannot fit the title beside the action row: give the title a
+     full line so a long custom name stays readable and truncates cleanly. */
+  .panelHead { flex-wrap: wrap; row-gap: 6px; }
+  .panelTitle { flex: 1 1 100%; }
 
   .panelHandle { display: none; }
 }

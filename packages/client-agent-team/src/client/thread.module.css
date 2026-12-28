@@ -174,6 +174,22 @@
   outline-offset: 2px;
 }
 
+.taskTitleRow {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.taskTitleRow .taskTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.titleEdit {
+  flex: none;
+}
+
 /* One line in every Thread kind: a Task's title runs long with unbreakable refs, and a discussion repeats its anchor message
    right below. The full text rides the title attribute. */
 .taskTitle {

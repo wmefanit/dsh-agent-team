@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type {
-  AgentTeamClientMemberStatus, AgentTeamFollower, AgentTeamMainTimelineEntry, AgentTeamMemberId, AgentTeamMessageRef,
+  AgentTeamClientMemberStatus, AgentTeamEphemeralDispatchSpec, AgentTeamFollower, AgentTeamMainTimelineEntry, AgentTeamMemberId, AgentTeamMessageRef,
   AgentTeamProjectRef, AgentTeamTaskRef, AgentTeamThreadRef,
 } from '@contexera/dsh-agent-team/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
@@ -13,6 +13,7 @@ import { TeamFollowerControl } from './TeamFollowerControl.tsx'
 import { mainEntryKey, useMainStream } from './main-stream.ts'
 import { renderMainStreamEntry } from './main-stream-entries.tsx'
 import { TeamComposer } from './TeamComposer.tsx'
+import { EphemeralDispatchDialog } from './EphemeralDispatchDialog.tsx'
 import { TeamThreadStartControls } from './TeamThreadStartControls.tsx'
 import type { TeamMessageProps } from './TeamMessage.tsx'
 import type { TeamAvatarHuman } from './TeamAvatarStack.tsx'
@@ -40,6 +41,7 @@ interface TeamMainStreamProps {
   readonly startThread: TeamConversationProps['startThread']
   readonly changeAttention: TeamConversationProps['changeAttention']
   readonly onFollowersChanged?: (() => void | Promise<unknown>) | undefined
+  readonly onMembersChanged?: (() => void | Promise<unknown>) | undefined
   readonly putAttachment: TeamConversationProps['putAttachment']
   readonly getAttachment: TeamConversationProps['getAttachment']
   readonly openAttachment?: TeamConversationProps['openAttachment']
@@ -77,7 +79,7 @@ function replyFromMessage({ message }: MessageEntry, nameOf: (memberId: AgentTea
 /** Rules version 2 Project reading: the Main stream timeline and its composer. Message, activity and card entries arrive from the Host already ordered. */
 export function TeamMainStream({
   workspaceId, projectRef, humanName, humanAvatarUrl, humanMemberId, members, projectMemberIds, projectOwnerIds, mainFollowers, drafts,
-  mainStreamHistory, readMainStream, postMainMessage, startThread, changeAttention, onFollowersChanged, putAttachment, getAttachment, openAttachment, loadAttachmentApplications, subscribeChanges,
+  mainStreamHistory, readMainStream, postMainMessage, startThread, changeAttention, onFollowersChanged, onMembersChanged, putAttachment, getAttachment, openAttachment, loadAttachmentApplications, subscribeChanges,
   openRef, onResolveTaskRefs, onResolveThreadRefs, projectNameOf, memberOf, openMemberSession, onOpenDiscussion, onOpenTask, onTaskStarted, t,
 }: TeamMainStreamProps) {
   const stream = useMainStream({ workspaceId, projectRef, mainStreamHistory, readMainStream, subscribeChanges })
@@ -92,6 +94,7 @@ export function TeamMainStream({
   const [reply, setReply] = useState<ProjectReply>()
   const [openCard, setOpenCard] = useState<AgentTeamMessageRef>()
   const [flashedMessage, setFlashedMessage] = useState<AgentTeamMessageRef>()
+  const [ephemeralOpen, setEphemeralOpen] = useState(false)
   const draftKey: TeamDraftKey = `project:${projectRef}`
   const sending = useRef(false)
   const activeOpen = useRef<symbol>(undefined)
@@ -99,6 +102,7 @@ export function TeamMainStream({
   const lastEntry = entries.at(-1)
   const timeline = useTimelineScroll(`${entries.length}:${lastEntry === undefined ? '' : mainEntryKey(lastEntry)}`)
   const error = actionError ?? stream.error
+  const composerMembers = useMemo(() => members.filter(status => status.ephemeral === undefined), [members])
 
   const clearSelection = (): void => {
     uploads.current = []
@@ -241,6 +245,27 @@ export function TeamMainStream({
     }
   }
 
+  const dispatchEphemeral = async (spec: AgentTeamEphemeralDispatchSpec): Promise<void> => {
+    const { draft } = drafts.getSnapshot(draftKey)
+    const body = draft.trim() === '' ? t('ephemeralStartBody') : draft.trim()
+    setPending(true); setActionError(undefined); setNotice(undefined)
+    try {
+      const result = await startThread({
+        requestId: mintRequestId(), workspaceId, projectRef,
+        kind: asTask ? 'task' : 'discussion', body, ephemeral: spec,
+      })
+      if (!result.ok) throw new Error(result.error.message)
+      drafts.writeDraft(draftKey, '')
+      clearSelection()
+      timeline.scrollToBottom()
+      if (asTask) onTaskStarted(result.value.task?.taskRef)
+      await stream.refresh()
+      await onMembersChanged?.()
+    } finally {
+      setPending(false)
+    }
+  }
+
   const entryContext = {
     marked: stream.marked, t, nameOf, members, handleByMember, human, humanMemberId, humanName,
     openCard, replyTarget, flashedMessage, onOpenDiscussion, onOpenTask,
@@ -291,7 +316,7 @@ export function TeamMainStream({
     </section>
     <TeamComposer
       key={draftKey}
-      members={members}
+      members={composerMembers}
       projectMemberIds={projectMemberIds}
       ownerMemberIds={projectOwnerIds}
       drafts={drafts}
@@ -302,6 +327,7 @@ export function TeamMainStream({
       {...(error === undefined ? {} : { error })}
       onEdit={clearSendFeedback}
       onSubmit={() => { void send() }}
+      onEphemeralClick={() => { setEphemeralOpen(true) }}
       pendingFiles={pendingFiles}
       onFilesChange={changePendingFiles}
       {...(replyTo === undefined ? {} : {
@@ -311,5 +337,6 @@ export function TeamMainStream({
       toolbarExtra={<TeamThreadStartControls open={startingThread} asTask={asTask} pending={pending} onOpenChange={toggleThreadStart} onAsTaskChange={changeAsTask} t={t} />}
       t={t}
     />
+    <EphemeralDispatchDialog open={ephemeralOpen} onClose={() => { setEphemeralOpen(false) }} members={composerMembers} onSubmit={dispatchEphemeral} t={t} />
   </div>
 }

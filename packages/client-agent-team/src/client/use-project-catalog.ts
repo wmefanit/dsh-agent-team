@@ -40,7 +40,7 @@ export function useProjectCatalog({ workspaceId, loadMembers, loadProjects, subs
       loadedRef.current = true
     }
     if (memberResult?.ok === true) {
-      const visibleMembers = memberResult.value.filter(status => status.member.state !== 'inactive' && status.member.state !== 'archived')
+      const visibleMembers = memberResult.value.filter(status => status.member.state !== 'inactive' && status.member.state !== 'archived' && status.ephemeral?.archivedAt === undefined)
       setMembers(visibleMembers)
     }
     const failure = (read: PromiseSettledResult<unknown>, result: { readonly ok: boolean; readonly error?: { readonly message: string } } | undefined): string | undefined => {

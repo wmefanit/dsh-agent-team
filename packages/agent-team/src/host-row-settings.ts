@@ -13,6 +13,7 @@ import { DEFAULT_WORKER_SANDBOX } from './worker-settings.ts'
 import { DEFAULT_WAKE_RECYCLE, type WakeRecycleConfig } from './wake-recycle.ts'
 import { HUMAN_PROFILE_DEFAULT_NAME, HUMAN_PROFILE_SETTINGS_SCHEMA, readAvatarRef, readHumanName } from './human-profile.ts'
 import { DEFAULT_MISSING_REPORT_NUDGE, type MissingReportNudgeConfig } from './missing-report-nudge.ts'
+import { DEFAULT_EPHEMERAL_MEMBER, type EphemeralMemberConfig } from './ephemeral-member-store.ts'
 import { SIDEBAR_ORDER_SETTINGS_SCHEMA, SIDEBAR_ORDER_VALUE_SCHEMA, type SidebarOrderConfig } from './sidebar-order.ts'
 import {
   EXTRA_TOOL_GRANTS_FIELD, EXTRA_TOOL_GRANTS_VALUE_SCHEMA, sanitizeExtraToolGrants,
@@ -52,6 +53,7 @@ export interface Config {
   delegatedStaffing: Volatile<DelegatedStaffingGrant[]>
   defaultHireModel: Volatile<string>
   missingReportNudge: Volatile<MissingReportNudgeConfig>
+  ephemeralMember: Volatile<EphemeralMemberConfig>
 }
 
 /**
@@ -73,6 +75,14 @@ const MISSING_REPORT_NUDGE_VALUE = z.object({
 
 /** The missing-report reminder switch as one volatile group. */
 export const MISSING_REPORT_NUDGE_SETTINGS_SCHEMA = MISSING_REPORT_NUDGE_VALUE.default({}).volatile()
+
+/** Idle window of one-shot ephemeral Members; a short value is useful for black-box tests. */
+const EPHEMERAL_MEMBER_VALUE = z.object({
+  idleMs: z.number().min(0).default(DEFAULT_EPHEMERAL_MEMBER.idleMs),
+})
+
+/** The ephemeral Member idle window as one volatile group. */
+export const EPHEMERAL_MEMBER_SETTINGS_SCHEMA = EPHEMERAL_MEMBER_VALUE.default({}).volatile()
 
 /** Member input budget, checked before each request; a tool result can exceed it between requests. */
 const MEMBER_COMPACTION_VALUE = z.object({
@@ -141,6 +151,7 @@ export const TEAM_HOST_ROW_SETTINGS_SCHEMA = z.object({
   worker: WORKER_SETTINGS_SCHEMA,
   webhook: WEBHOOK_SETTINGS_SCHEMA,
   missingReportNudge: MISSING_REPORT_NUDGE_SETTINGS_SCHEMA,
+  ephemeralMember: EPHEMERAL_MEMBER_SETTINGS_SCHEMA,
   sidebarOrder: SIDEBAR_ORDER_SETTINGS_SCHEMA,
   [EXTRA_TOOL_GRANTS_FIELD]: EXTRA_TOOL_GRANTS_SETTINGS_SCHEMA,
   [DELEGATED_STAFFING_FIELD]: DELEGATED_STAFFING_SETTINGS_SCHEMA,
@@ -148,7 +159,7 @@ export const TEAM_HOST_ROW_SETTINGS_SCHEMA = z.object({
 })
 
 /** Every field the row stores, in the order a migration writes them. */
-export const HOST_ROW_FIELDS = ['name', 'avatarRef', 'wakeRecycle', 'memberCompaction', 'worker', 'webhook', 'missingReportNudge', 'sidebarOrder', EXTRA_TOOL_GRANTS_FIELD, DELEGATED_STAFFING_FIELD, DEFAULT_HIRE_MODEL_FIELD] as const
+export const HOST_ROW_FIELDS = ['name', 'avatarRef', 'wakeRecycle', 'memberCompaction', 'worker', 'webhook', 'missingReportNudge', 'ephemeralMember', 'sidebarOrder', EXTRA_TOOL_GRANTS_FIELD, DELEGATED_STAFFING_FIELD, DEFAULT_HIRE_MODEL_FIELD] as const
 
 export type HostRowField = typeof HOST_ROW_FIELDS[number]
 
@@ -161,6 +172,7 @@ interface HostRowValues {
   readonly worker: WorkerConfig
   readonly webhook: WebhookConfig
   readonly missingReportNudge: MissingReportNudgeConfig
+  readonly ephemeralMember: EphemeralMemberConfig
   readonly sidebarOrder: SidebarOrderConfig
   readonly [EXTRA_TOOL_GRANTS_FIELD]: string[]
   readonly [DELEGATED_STAFFING_FIELD]: DelegatedStaffingGrant[]
@@ -213,6 +225,7 @@ const CARRY: { readonly [K in HostRowField]: Carry<HostRowValues[K]> } = {
   worker: carriedGroup(WORKER_VALUE),
   webhook: carriedGroup(WEBHOOK_VALUE),
   missingReportNudge: carriedGroup(MISSING_REPORT_NUDGE_VALUE),
+  ephemeralMember: carriedGroup(EPHEMERAL_MEMBER_VALUE),
   sidebarOrder: carriedGroup(SIDEBAR_ORDER_VALUE_SCHEMA),
   [EXTRA_TOOL_GRANTS_FIELD]: raw => {
     if (!Array.isArray(raw)) return undefined
