@@ -5,7 +5,7 @@ import type {
   AgentTeamModelSelection,
 } from '@contexera/dsh-agent-team/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
-import { Button, IconArchiveOutlineRegular, IconEditOutlineRegular, IconPlayOutlineRegular, IconPlusOutlineRegular, IconRefreshOutlineRegular, Modal, SegmentedControl, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, IconArchiveOutlineRegular, IconEditOutlineRegular, IconPlayOutlineRegular, IconPlusOutlineRegular, IconRefreshOutlineRegular, Modal, SegmentedControl, Switch, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TeamSidebarProps } from './slots.ts'
 import { TeamMemberIdentity } from './TeamMemberRow.tsx'
 import { SortableRow, useSidebarRowDrag } from './sidebar-drag.tsx'
@@ -29,6 +29,7 @@ interface TeamAgentsPanelProps {  readonly workspaceId: WorkspaceId
   readonly updateMember: TeamSidebarProps['updateMember']
   readonly recoverMember: TeamSidebarProps['recoverMember']
   readonly recycleMember: TeamSidebarProps['recycleMember']
+  readonly setMemberEphemeral: TeamSidebarProps['setMemberEphemeral']
   readonly archiveMember: TeamSidebarProps['archiveMember']
   readonly joinWorkspace: TeamSidebarProps['joinWorkspace']
   readonly leaveWorkspace: TeamSidebarProps['leaveWorkspace']
@@ -97,7 +98,7 @@ function useMemberSessionFollow(
   }, [])
 }
 
-export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, addMember, updateMember, recoverMember, recycleMember, archiveMember, joinWorkspace, leaveWorkspace, loadModels, loadMemberReminders, cancelMemberReminder, loadWorkerRuns, stopWorker, inspectWorker, memberSessionId, openMemberSession, delegatedStaffing, onCreatingChange, t }: TeamAgentsPanelProps) {
+export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, addMember, updateMember, recoverMember, recycleMember, setMemberEphemeral, archiveMember, joinWorkspace, leaveWorkspace, loadModels, loadMemberReminders, cancelMemberReminder, loadWorkerRuns, stopWorker, inspectWorker, memberSessionId, openMemberSession, delegatedStaffing, onCreatingChange, t }: TeamAgentsPanelProps) {
   const [members, setMembers] = useState<readonly AgentTeamClientMemberStatus[]>([])
   const [archivedEphemerals, setArchivedEphemerals] = useState<readonly AgentTeamClientMemberStatus[]>([])
   const [loading, setLoading] = useState(true)
@@ -108,6 +109,7 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
   const [handle, setHandle] = useState('')
   const [description, setDescription] = useState('')
   const [model, setModel] = useState<AgentTeamModelSelection | undefined>(undefined)
+  const [ephemeral, setEphemeral] = useState(false)
   const [creating, setCreating] = useState(false)
   const [retryRequest, setRetryRequest] = useState<AgentTeamAddMemberRequest>()
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -237,6 +239,7 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
         setHandle('')
         setDescription('')
         setModel(undefined)
+        setEphemeral(false)
         setFormOpen(false)
         if (result.value.status.presence === 'unavailable') {
           setError(diagnosticText(result.value.status) || t('statusUnavailable'))
@@ -265,7 +268,7 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
     const sameRequest = retryRequest !== undefined && retryRequest.workspaceId === workspaceId
       && retryRequest.handle === normalizedHandle && retryRequest.description === normalizedDescription
       && sameModel(retryRequest.model, model)
-      && retryRequest.projectRefs.length === 0
+      && retryRequest.projectRefs.length === 0 && (retryRequest.ephemeral === true) === ephemeral
     void provision(sameRequest ? retryRequest : {
       requestId: mintRequestId(),
       workspaceId,
@@ -275,6 +278,7 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
       // No initial Projects: the Member joins later from the Project side, reachable through its DM view meanwhile.
       projectRefs: [],
       model,
+      ...(ephemeral ? { ephemeral: true } : {}),
     })
   }
 
@@ -308,6 +312,11 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
               onNameChange={value => { setHandle(value); setRetryRequest(undefined) }}
               onDescriptionChange={value => { setDescription(value); setRetryRequest(undefined) }} />
             <ModelPickerField model={model} onModelChange={choice => { setModel(choice); setRetryRequest(undefined) }} loadModels={loadModels} disabled={creating} t={t} />
+            <div className={createCss.section}>
+              <Switch checked={ephemeral} label={t('ephemeralSwitchTitle')} disabled={creating}
+                onChange={next => { setEphemeral(next); setRetryRequest(undefined) }} />
+              <p className={createCss.notice}>{t('ephemeralSwitchHint')}</p>
+            </div>
           </form>
         </div>
         <div role="tabpanel" id="team-agent-mode-import-panel" aria-labelledby="team-agent-mode-import" hidden={!importing}>
@@ -331,7 +340,7 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
         <div className={css.agentList}>
           {orderedMembers.map(status => (
             <SortableRow key={status.member.memberId} drag={drag} orderKey={status.member.memberId}>
-              <AgentRow workspaceId={workspaceId} leaveWorkspace={leaveWorkspace} status={status} {...(memberSessionId === undefined ? {} : { current: status.member.sessionId === memberSessionId })} updateMember={updateMember} recoverMember={recoverMember} recycleMember={recycleMember} archiveMember={archiveMember} loadModels={loadModels} loadMemberReminders={loadMemberReminders} cancelMemberReminder={cancelMemberReminder} loadWorkerRuns={loadWorkerRuns} stopWorker={stopWorker} inspectWorker={inspectWorker} openMemberSession={openMemberSession} delegatedStaffing={delegatedStaffing} onUpdated={refresh} onEditCommitted={refreshAfterCommit} {...(archivedLoadedRef.current ? { onArchivedChanged: loadArchivedEphemerals } : {})} t={t} />
+              <AgentRow workspaceId={workspaceId} leaveWorkspace={leaveWorkspace} status={status} {...(memberSessionId === undefined ? {} : { current: status.member.sessionId === memberSessionId })} updateMember={updateMember} recoverMember={recoverMember} recycleMember={recycleMember} setMemberEphemeral={setMemberEphemeral} archiveMember={archiveMember} loadModels={loadModels} loadMemberReminders={loadMemberReminders} cancelMemberReminder={cancelMemberReminder} loadWorkerRuns={loadWorkerRuns} stopWorker={stopWorker} inspectWorker={inspectWorker} openMemberSession={openMemberSession} delegatedStaffing={delegatedStaffing} onUpdated={refresh} onEditCommitted={refreshAfterCommit} {...(archivedLoadedRef.current ? { onArchivedChanged: loadArchivedEphemerals } : {})} t={t} />
             </SortableRow>
           ))}
         </div>
@@ -341,7 +350,7 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
           <summary className={css.archivedSummary}>{archivedLoadedRef.current ? t('ephemeralArchivedToggle', { count: archivedEphemerals.length }) : t('ephemeralArchivedShow')}</summary>
           <div className={css.agentList}>
             {archivedEphemerals.map(status => <div key={status.member.memberId} className={css.agentRow} data-agent-row>
-              <div className={`${css.agentSelect} ${css.agentSelectStatic}`} title={status.ephemeral === undefined ? undefined : t('ephemeralThreadHint', { thread: status.ephemeral.threadRef })}>
+              <div className={`${css.agentSelect} ${css.agentSelectStatic}`} title={status.ephemeral?.threadRef === undefined ? undefined : t('ephemeralThreadHint', { thread: status.ephemeral.threadRef })}>
                 <TeamMemberIdentity status={status} name={status.member.handle.replace(/^@/, '')} className={css.agentCopy} t={t} />
                 <span className={css.ephemeralBadge}>{t('ephemeralArchivedBadge')}</span>
               </div>
@@ -362,7 +371,7 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
   )
 }
 
-function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, recoverMember, recycleMember, archiveMember, loadModels, loadMemberReminders, cancelMemberReminder, loadWorkerRuns, stopWorker, inspectWorker, openMemberSession, delegatedStaffing, onUpdated, onEditCommitted, onArchivedChanged, t }: {
+function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, recoverMember, recycleMember, setMemberEphemeral, archiveMember, loadModels, loadMemberReminders, cancelMemberReminder, loadWorkerRuns, stopWorker, inspectWorker, openMemberSession, delegatedStaffing, onUpdated, onEditCommitted, onArchivedChanged, t }: {
   readonly workspaceId: WorkspaceId
   readonly leaveWorkspace: TeamSidebarProps['leaveWorkspace']
   readonly status: AgentTeamClientMemberStatus
@@ -371,6 +380,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
   readonly updateMember: TeamSidebarProps['updateMember']
   readonly recoverMember: TeamSidebarProps['recoverMember']
   readonly recycleMember: TeamSidebarProps['recycleMember']
+  readonly setMemberEphemeral: TeamSidebarProps['setMemberEphemeral']
   readonly archiveMember: TeamSidebarProps['archiveMember']
   readonly loadModels: TeamSidebarProps['loadModels']
   readonly loadMemberReminders: TeamSidebarProps['loadMemberReminders']
@@ -498,6 +508,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
           delegatedStaffing={delegatedStaffing}
           updateMember={updateMember}
           recycleMember={recycleMember}
+          setMemberEphemeral={setMemberEphemeral}
           loadModels={loadModels}
           loadMemberReminders={loadMemberReminders}
           cancelMemberReminder={cancelMemberReminder}

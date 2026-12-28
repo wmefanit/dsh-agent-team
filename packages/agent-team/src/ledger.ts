@@ -3946,7 +3946,7 @@ export class AgentTeamLedger {
       const targetMemberId = this.attentionTargetMember(actor, request)
       const { task, thread } = this.threadContextForActor(actor, request.workspaceId, request)
       const targetEphemeral = this.ephemeralMemberOf?.(targetMemberId)
-      if (targetEphemeral !== undefined && targetEphemeral.threadRef !== thread.threadRef) {
+      if (targetEphemeral !== undefined && targetEphemeral.threadRef !== undefined && targetEphemeral.threadRef !== thread.threadRef) {
         throw new Error(`Ephemeral Member '${targetMemberId}' is scoped to Thread '${targetEphemeral.threadRef}'`)
       }
       const current = this.attentionFor(targetMemberId, thread.threadRef)
@@ -4141,7 +4141,7 @@ export class AgentTeamLedger {
       const workspaceId = project.workspaceId
       if (authorized.kind === 'member' && !this.canReadProjectFrom(this.state, projectRef, authorized.memberId)) continue
       const ephemeralInbox = authorized.kind === 'member' ? this.ephemeralMemberOf?.(authorized.memberId) : undefined
-      if (ephemeralInbox !== undefined && ephemeralInbox.threadRef !== thread.threadRef) continue
+      if (ephemeralInbox !== undefined && ephemeralInbox.threadRef !== undefined && ephemeralInbox.threadRef !== thread.threadRef) continue
       const unread = this.unreadFor(authorized.memberId, thread.threadRef)
       const reminders = this.remindersFor(authorized.memberId, thread.threadRef)
       if (unread.length === 0 && reminders.length === 0) continue
@@ -4229,7 +4229,7 @@ export class AgentTeamLedger {
       const project = this.visibleProject(this.state.projects.get(task.projectRef))
       if (project === undefined || !workspaceIds.includes(project.workspaceId)) continue
       if (authorized.kind === 'member' && !this.canReadProjectFrom(this.state, task.projectRef, memberId)) continue
-      if (ephemeralBoard !== undefined && ephemeralBoard.threadRef !== task.threadRef) continue
+      if (ephemeralBoard !== undefined && ephemeralBoard.threadRef !== undefined && ephemeralBoard.threadRef !== task.threadRef) continue
       const executor = this.hasActiveClaim(memberId, task.taskRef)
       const accountable = task.accountable === memberId
       if (request.mine === true && !executor && !accountable) continue
@@ -4715,10 +4715,10 @@ export class AgentTeamLedger {
     }
     const ephemeral = memberId === undefined ? undefined : this.ephemeralMemberOf?.(memberId)
     if (ephemeral !== undefined) {
-      if (request.projectRef !== undefined && request.projectRef !== ephemeral.projectRef) {
+      if (request.projectRef !== undefined && ephemeral.projectRef !== undefined && request.projectRef !== ephemeral.projectRef) {
         throw new Error(`Agent Member '${memberId}' is not authorized for Project '${request.projectRef}'`)
       }
-      if (request.threadRef !== undefined && request.threadRef !== ephemeral.threadRef) {
+      if (request.threadRef !== undefined && ephemeral.threadRef !== undefined && request.threadRef !== ephemeral.threadRef) {
         throw new Error(`Ephemeral Member '${memberId}' is scoped to Thread '${ephemeral.threadRef}'`)
       }
     }
@@ -4867,7 +4867,7 @@ export class AgentTeamLedger {
         })
       })),
       memberIds: Object.freeze([...this.state.members.values()].filter(member => member.state !== 'inactive' && member.state !== 'archived'
-        && this.ephemeralMemberOf?.(member.memberId) === undefined
+        && this.ephemeralMemberOf?.(member.memberId)?.threadRef === undefined
         && this.participatesIn(member.memberId, request.workspaceId)).map(member => member.memberId)),
     })
   }
@@ -4895,7 +4895,7 @@ export class AgentTeamLedger {
         .filter(memberId => {
           const state = this.state.members.get(memberId)?.state
           return state !== undefined && state !== 'inactive' && state !== 'archived'
-            && this.ephemeralMemberOf?.(memberId) === undefined
+            && this.ephemeralMemberOf?.(memberId)?.threadRef === undefined
             && this.canReadProjectFrom(this.state, projectRef, memberId)
         }).sort().map(memberId => Object.freeze({ projectRef, memberId })))),
       owners: Object.freeze([...projectRefs].flatMap(projectRef => this.projectOwnersOf(projectRef))),
@@ -8919,7 +8919,7 @@ export class AgentTeamLedger {
       }
       const ephemeral = this.ephemeralMemberOf?.(memberId)
       if (ephemeral !== undefined && (member.state !== 'enabled' || ephemeral.archivedAt !== undefined
-        || threadRef === undefined || ephemeral.threadRef !== threadRef)) {
+        || threadRef === undefined || (ephemeral.threadRef !== undefined && ephemeral.threadRef !== threadRef))) {
         throw new Error(`Ephemeral Member '${memberId}' is not authorized for Project '${project.projectRef}'`)
       }
     }
@@ -8934,7 +8934,7 @@ export class AgentTeamLedger {
   private assertEphemeralThread(memberId: AgentTeamMemberId, threadRef: AgentTeamThreadRef, access: 'read' | 'write' = 'write'): void {
     const scope = this.ephemeralMemberOf?.(memberId)
     if (scope === undefined) return
-    if (scope.threadRef !== threadRef) {
+    if (scope.threadRef !== undefined && scope.threadRef !== threadRef) {
       throw new Error(`Ephemeral Member '${memberId}' is scoped to Thread '${scope.threadRef}' and cannot ${access === 'read' ? 'read' : 'write'} Thread '${threadRef}'`)
     }
   }
@@ -10150,7 +10150,8 @@ export class AgentTeamLedger {
       if (member.state === 'inactive' || member.state === 'archived') continue
       if (workspaceId === undefined || !this.participatesIn(member.memberId, workspaceId)) continue
       const ephemeral = this.ephemeralMemberOf?.(member.memberId)
-      if (ephemeral !== undefined && (ephemeral.archivedAt !== undefined || threadRef === undefined || ephemeral.threadRef !== threadRef)) continue
+      if (ephemeral !== undefined && (ephemeral.archivedAt !== undefined || threadRef === undefined
+        || (ephemeral.threadRef !== undefined && ephemeral.threadRef !== threadRef))) continue
       candidates.push({ memberId: member.memberId, handle: member.handle })
     }
     return this.withHumanAlias(candidates)

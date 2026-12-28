@@ -13,6 +13,8 @@ import type {
   AgentTeamClientMemberStatus,
   AgentTeamCreateEphemeralMemberRequest,
   AgentTeamCreateEphemeralMemberResult,
+  AgentTeamSetMemberEphemeralRequest,
+  AgentTeamSetMemberEphemeralResult,
   AgentTeamCreateProjectRequest,
   AgentTeamCreateProjectResult,
   AgentTeamInbox,
@@ -179,6 +181,8 @@ export type TeamSidebarProps = PropsRuntime<'sidebar.workspaces'>
     recoverMember: (request: AgentTeamRecoverMemberRequest) => Promise<RemoteResult<AgentTeamRecoverMemberResult>>
     /** The operator's explicit generation swap for one Member; the answer says whether the swap ran or a guard kept it, with the reason. */
     recycleMember: (request: AgentTeamRecycleMemberRequest) => Promise<RemoteResult<AgentTeamRecycleMemberResult>>
+    /** The Human's switch between an ordinary Member and a Member-wide temporary; turning it on clears the Member's context. */
+    setMemberEphemeral: (request: AgentTeamSetMemberEphemeralRequest) => Promise<RemoteResult<AgentTeamSetMemberEphemeralResult>>
     archiveMember: (request: AgentTeamArchiveMemberRequest) => Promise<RemoteResult<AgentTeamArchiveMemberResult>>
     joinWorkspace: (request: AgentTeamJoinWorkspaceRequest) => Promise<RemoteResult<AgentTeamJoinWorkspaceResult>>
     leaveWorkspace: (request: AgentTeamLeaveWorkspaceRequest) => Promise<RemoteResult<AgentTeamLeaveWorkspaceResult>>
@@ -226,6 +230,8 @@ export type TeamConversationProps = PropsRuntime<'main'> & PropsLocale<'team'> &
   postMainMessage: (request: AgentTeamPostMainMessageRequest) => Promise<RemoteResult<AgentTeamPostMainMessageResult>>
   startThread: (request: AgentTeamStartThreadRequest) => Promise<RemoteResult<AgentTeamStartThreadResult>>
   createEphemeralMember: (request: AgentTeamCreateEphemeralMemberRequest) => Promise<RemoteResult<AgentTeamCreateEphemeralMemberResult>>
+  /** The Human's switch between an ordinary Member and a Member-wide temporary; turning it on clears the Member's context. */
+  setMemberEphemeral: (request: AgentTeamSetMemberEphemeralRequest) => Promise<RemoteResult<AgentTeamSetMemberEphemeralResult>>
   readMainStream: (request: AgentTeamMainStreamReadRequest) => Promise<RemoteResult<AgentTeamMainStreamReadResult>>
   mainStreamHistory: (request: AgentTeamMainStreamHistoryRequest) => Promise<RemoteResult<AgentTeamMainStreamHistory>>
   reply: (request: AgentTeamReplyRequest) => Promise<RemoteResult<AgentTeamReplyResult>>

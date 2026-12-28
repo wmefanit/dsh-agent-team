@@ -45,37 +45,42 @@ export const DEFAULT_EPHEMERAL_MEMBER: EphemeralMemberConfig = Object.freeze({ i
 export interface AgentTeamEphemeralMemberScope {
   readonly memberId: AgentTeamMemberId
   readonly workspaceId: WorkspaceId
-  readonly threadRef: AgentTeamThreadRef
-  readonly projectRef: AgentTeamProjectRef
+  /** Absent for a Member-wide temporary (the Human's switch): it works in every Thread it takes part in. */
+  readonly threadRef?: AgentTeamThreadRef
+  readonly projectRef?: AgentTeamProjectRef
   readonly sourceMemberId?: AgentTeamMemberId
   readonly templateId?: string
   readonly baseHandle: string
   readonly createdAt: string
   readonly lastActiveAt: string
+  /** Member-wide temporary only: the Thread it last took work in. A wake for another Thread resets its context first. */
+  readonly lastThreadRef?: AgentTeamThreadRef
   readonly archivedAt?: string
 }
 
 const scopeSchema = z.object({
   memberId: z.string().min(1).transform(value => value as AgentTeamMemberId),
   workspaceId: z.string().min(1).transform(value => value as WorkspaceId),
-  threadRef: z.string().regex(/^thread:[^:]+$/).transform(value => value as AgentTeamThreadRef),
-  projectRef: z.string().regex(/^project:[^:]+$/).transform(value => value as AgentTeamProjectRef),
+  threadRef: z.string().regex(/^thread:[^:]+$/).transform(value => value as AgentTeamThreadRef).optional(),
+  projectRef: z.string().regex(/^project:[^:]+$/).transform(value => value as AgentTeamProjectRef).optional(),
   sourceMemberId: z.string().min(1).transform(value => value as AgentTeamMemberId).optional(),
   templateId: z.string().min(1).optional(),
   baseHandle: z.string().min(1),
   createdAt: z.string().datetime(),
   lastActiveAt: z.string().datetime(),
+  lastThreadRef: z.string().regex(/^thread:[^:]+$/).transform(value => value as AgentTeamThreadRef).optional(),
   archivedAt: z.string().datetime().optional(),
 }).strict().transform((value): AgentTeamEphemeralMemberScope => Object.freeze({
   memberId: value.memberId,
   workspaceId: value.workspaceId,
-  threadRef: value.threadRef,
-  projectRef: value.projectRef,
+  ...(value.threadRef === undefined ? {} : { threadRef: value.threadRef }),
+  ...(value.projectRef === undefined ? {} : { projectRef: value.projectRef }),
   ...(value.sourceMemberId === undefined ? {} : { sourceMemberId: value.sourceMemberId }),
   ...(value.templateId === undefined ? {} : { templateId: value.templateId }),
   baseHandle: value.baseHandle,
   createdAt: value.createdAt,
   lastActiveAt: value.lastActiveAt,
+  ...(value.lastThreadRef === undefined ? {} : { lastThreadRef: value.lastThreadRef }),
   ...(value.archivedAt === undefined ? {} : { archivedAt: value.archivedAt }),
 }))
 
@@ -108,6 +113,11 @@ export class EphemeralMemberStore {
     const current = this.get(memberId)
     if (current === undefined || current.archivedAt !== undefined) return
     await this.put({ ...current, lastActiveAt: at })
+  }
+
+  /** Forget one record: the Member is an ordinary Member again. */
+  async remove(memberId: AgentTeamMemberId): Promise<boolean> {
+    return this.table.delete(memberId)
   }
 
   /** Mirror the ledger archive state into the sidecar once. */

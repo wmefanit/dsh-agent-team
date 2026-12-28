@@ -45,6 +45,24 @@ export interface AgentTeamAddMemberRequest {
   readonly capabilities?: AgentTeamMemberCapabilities
   /** Existing Projects in this Workspace; may be empty — the Member joins Projects later and stays reachable through its DM view. */
   readonly projectRefs: readonly AgentTeamProjectRef[]
+  /** Create the Member as a Member-wide temporary: no private memory, no Main stream, archived after the idle window. */
+  readonly ephemeral?: boolean
+}
+
+/** Human intent to switch one Member between ordinary and Member-wide temporary. */
+export interface AgentTeamSetMemberEphemeralRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly workspaceId: WorkspaceId
+  readonly memberId: AgentTeamMemberId
+  readonly ephemeral: boolean
+}
+
+/** Result of the temporary switch; a Thread temporary refuses the switch instead. */
+export interface AgentTeamSetMemberEphemeralResult {
+  readonly memberId: AgentTeamMemberId
+  readonly ephemeral: boolean
+  /** True when turning the switch off also recovered a Member that idle archival had archived. */
+  readonly recovered: boolean
 }
 
 /** How one ephemeral Member is derived: from an existing Member or from a built-in template. */

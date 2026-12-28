@@ -77,7 +77,7 @@ export function apply(ctx: Context): void {
     if (host === undefined) return decision
     const member = host.memberForAgent(agent)
     if (member === undefined) return decision
-    const messages = await memberContextMessages(host, agent, member)
+    const messages = await memberContextMessages(host, agent, member, host.isEphemeralMember?.(member.memberId) === true)
     return messages.length === 0 ? decision : { kind: 'enter', messages: [...decision.messages, ...messages] }
   }, { prepend: true })
 }
@@ -85,17 +85,21 @@ export function apply(ctx: Context): void {
 interface MemberContextHost {
   workspacesForAgent(agent: Agent): readonly { readonly workspaceId: string; readonly path: string | undefined; readonly default: boolean }[]
   ownedProjectsForAgent(agent: Agent): readonly AgentTeamOwnedProject[] | undefined
+  /** Whether the Host records this Member as a temporary: its private memory is neither read nor shown. */
+  isEphemeralMember?(memberId: string): boolean
 }
 
 async function memberContextMessages(
   host: MemberContextHost,
   agent: Agent,
   member: Pick<AgentTeamAgentMember, 'memberId' | 'privateMemoryPath' | 'handle' | 'description'>,
+  ephemeral = false,
 ): Promise<UserMessage[]> {
   // The sanitized path is authoritative: activation migrated any legacy
   // colon directory onto it before this member could run a step.
   const memoryPath = memberMemoryDirectoryPath(member)
-  const memory = await readPrivateMemoryIndex(memoryPath)
+  // A temporary Member works without private memory: the index is not read and no path is offered.
+  const memory = ephemeral ? undefined : await readPrivateMemoryIndex(memoryPath)
   const visible = visibleMemberContext(agent)
   const messages: UserMessage[] = []
 
@@ -111,10 +115,12 @@ async function memberContextMessages(
   const workspaces = renderMemberWorkspaces(host.workspacesForAgent(agent))
   if (visible.workspaces !== workspaces) messages.push(injectionMessage({ category: 'workspaces' }, workspaces))
 
-  const plannedMemory = planPrivateMemory(memory, visible.memory)
-  if (plannedMemory !== undefined) {
-    const text = plannedMemory.variant === 'update' ? renderMemberMemoryUpdate(memory, memoryPath) : renderMemberMemoryState(memory, memoryPath)
-    messages.push(injectionMessage({ category: 'memory', ...plannedMemory, textDigest: privateMemoryTextDigest(text) }, text))
+  if (memory !== undefined) {
+    const plannedMemory = planPrivateMemory(memory, visible.memory)
+    if (plannedMemory !== undefined) {
+      const text = plannedMemory.variant === 'update' ? renderMemberMemoryUpdate(memory, memoryPath) : renderMemberMemoryState(memory, memoryPath)
+      messages.push(injectionMessage({ category: 'memory', ...plannedMemory, textDigest: privateMemoryTextDigest(text) }, text))
+    }
   }
   return messages
 }

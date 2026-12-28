@@ -105,8 +105,9 @@ export interface AgentTeamCapabilityWarning {
 
 /** Public scope of one ephemeral (one-shot) Member: the single Thread it works in and its idle window. */
 export interface AgentTeamEphemeralMember {
-  readonly threadRef: AgentTeamThreadRef
-  readonly projectRef: AgentTeamProjectRef
+  /** Absent for a Member-wide temporary (the Human's switch). */
+  readonly threadRef?: AgentTeamThreadRef | undefined
+  readonly projectRef?: AgentTeamProjectRef | undefined
   readonly sourceMemberId?: AgentTeamMemberId
   readonly templateId?: string
   readonly baseHandle: string

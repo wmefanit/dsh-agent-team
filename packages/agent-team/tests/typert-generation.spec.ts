@@ -65,6 +65,7 @@ const EXPECTED_REMOTE_METHODS = [
   'resumeSubscription',
   'sessionOwnership',
   'setHumanProfile',
+  'setMemberEphemeral',
   'setSidebarOrder',
   'sidebarOrder',
   'startThread',
