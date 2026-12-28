@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { TEAM_MISSING_REPORT_NOTICE_SUMMARY } from '../src/missing-report-nudge.ts'
@@ -20,6 +20,54 @@ function setMissingReportSwitch(ctx: Context, enabled: boolean): void {
 }
 
 describe('minimal missing-report reminder', () => {
+  it('replies through capability when only bash and capability are visible in the reminder turn', async () => {
+    const adapter = new ScriptedAdapter()
+    const { ctx, workspaceId } = await realHarness(adapter, 'jsonl', undefined, false, undefined, 'memory', {
+      memberShellTool: true, memberCapabilityTool: true,
+    })
+    const project = await ctx.agentTeam.createProject({ requestId: requestId('project'), workspaceId, name: 'Release', description: 'Check release' })
+    const projectRef = project.project.projectRef
+    const added = await ctx.agentTeam.addMember({ requestId: requestId('member'), workspaceId,
+      handle: 'proxy', description: 'Uses on-demand Team tools', presetId: 'team-member', projectRefs: [projectRef], model: { provider: 'mock', model: 'mock' } })
+    const agent = ctx.agents.get(added.status.member.sessionId)!
+    adapter.enqueue(textResponse('Finished without replying.'))
+    const started = await ctx.agentTeam.startThread({ requestId: requestId('thread'), workspaceId, projectRef,
+      kind: 'discussion', body: '@proxy please check the release' })
+    if (started.kind !== 'committed') throw new Error('setup thread failed')
+    const threadRef = started.thread.threadRef
+    await waitFor(() => adapter.requests.length >= 1 ? true : undefined)
+    await agent.whenIdle()
+    expect(agent.inbox.nextStep.some(isMissingReportNotice)).toBe(true)
+
+    // Persona-style outlining removes declarations, not executable registrations.
+    const tools = agent.ctx.tools
+    const getAll = tools.getAll.bind(tools)
+    const outline = vi.spyOn(tools, 'getAll').mockImplementation(scope => getAll(scope).filter(tool => tool.name === 'bash' || tool.name === 'capability'))
+    try {
+      expect(tools.getAll(agent).map(tool => tool.name).sort()).toEqual(['bash', 'capability'])
+      adapter.enqueue(toolCallResponse('forbidden-capability', 'capability', { action: 'call', name: 'bash', args: {} }))
+      adapter.enqueue(toolCallResponse('source-read', 'capability', {
+        action: 'call', name: 'team_thread', args: { action: 'read', workspace: workspaceId, threadRef },
+      }))
+      adapter.enqueue(toolCallResponse('source-reply', 'capability', {
+        action: 'call', name: 'team_message', args: { action: 'reply', workspace: workspaceId, threadRef, baseRevision: started.thread.revision, body: 'Verified through the on-demand proxy.' },
+      }))
+      adapter.enqueue(textResponse('Done.'))
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'next wake' }], source: { kind: 'user' } }))
+      await waitFor(() => adapter.requests.length >= 5 ? true : undefined)
+      await agent.whenIdle()
+      expect(adapter.requests[1]?.tools?.map(tool => tool.name).sort()).toEqual(['bash', 'capability'])
+      const toolTexts = agent.session.deriveMessages().flatMap(message => message.role === 'tool'
+        ? message.content.flatMap(part => part.type === 'text' ? [part.text] : []) : [])
+      expect(toolTexts.join('\n')).toContain('capability may only')
+      const snapshot = ctx.agentTeam.threadHistoryForAgent(agent, { workspaceId, threadRef, limit: 20 })
+      expect(JSON.stringify(snapshot)).toContain('Verified through the on-demand proxy.')
+      expect(agent.inbox.nextStep.some(isMissingReportNotice)).toBe(false)
+    } finally {
+      outline.mockRestore()
+    }
+  }, 20_000)
+
   it('reminds a directly mentioned Member once after the turn ends without a reply, and restricts that reminder turn', async () => {
     const adapter = new ScriptedAdapter()
     const { ctx, workspaceId } = await realHarness(adapter)

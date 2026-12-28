@@ -38,12 +38,14 @@ export function missingReportReminderText(obligations: readonly MissingReportObl
     '<system-reminder>',
     '你被直接点名或派活后，这一轮结束了但还没有在原帖回结果。请现在只回复原帖，不要做其他事。',
     ...targets,
+    'If team_message is an on-demand capability, use capability action "describe" for its schema or action "call" with name "team_message" and the reply/post arguments in args.',
     '回完即算交差；这条提醒只发一次。',
     '</system-reminder>',
   ].join('\n')
 }
 
 const READ_ONLY_TOOLS = new Set(['team_inbox', 'team_view', 'team_thread'])
+const REMINDER_CAPABILITIES = new Set([...READ_ONLY_TOOLS, 'team_task', 'team_message'])
 
 /** Enforce the reminder turn's single purpose: reply to the owed source, nothing else. */
 export function missingReportToolDenial(
@@ -53,6 +55,28 @@ export function missingReportToolDenial(
 ): string | undefined {
   if (READ_ONLY_TOOLS.has(toolName)) return undefined
   const record = typeof args === 'object' && args !== null ? args as Record<string, unknown> : {}
+  if (toolName === 'capability') {
+    const denial = 'Missing-report reminder turn: capability may only describe allowed Team tools or call them to read/reply to the original source.'
+    if (record.action === 'describe') {
+      const selected = record.names ?? record.name
+      const names = Array.isArray(selected) ? selected : [selected]
+      return names.length > 0 && names.every(name => typeof name === 'string' && REMINDER_CAPABILITIES.has(name))
+        ? undefined : denial
+    }
+    if (record.action !== 'call') return denial
+    // Match the proxy's calls-first dispatch. Validate the entire batch before
+    // execution so a permitted reply cannot smuggle a second, unrelated write.
+    const calls = Array.isArray(record.calls) ? record.calls : [{ name: record.name, args: record.args }]
+    if (calls.length === 0) return denial
+    for (const call of calls) {
+      if (typeof call !== 'object' || call === null) return denial
+      const target = call as Record<string, unknown>
+      if (typeof target.name !== 'string' || !REMINDER_CAPABILITIES.has(target.name)) return denial
+      const innerDenial = missingReportToolDenial(obligations, target.name, target.args)
+      if (innerDenial !== undefined) return innerDenial
+    }
+    return undefined
+  }
   if (toolName === 'team_task') {
     const action = typeof record.action === 'string' ? record.action : ''
     return action === 'board' || action === 'list' ? undefined : 'Missing-report reminder turn: only a reply to the original source is allowed.'
