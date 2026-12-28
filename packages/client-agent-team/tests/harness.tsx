@@ -129,6 +129,19 @@ export async function createClientBench(options?: ClientTestBenchOptions) {
       getProjects: projectsAndMembers.getProjects,
       getMemberships: projectsAndMembers.getMemberships,
       getOwners: projectsAndMembers.getOwners,
+      seedEphemeralForThread: (spec, threadRef, projectRef, workspaceId) => {
+        const entry = projectsAndMembers.seedEphemeralMember({
+          workspaceId,
+          threadRef,
+          projectRef,
+          ...(spec.sourceMemberId === undefined ? {} : { sourceMemberId: spec.sourceMemberId }),
+          ...(spec.templateId === undefined ? {} : { templateId: spec.templateId }),
+          ...(spec.handleBase === undefined ? {} : { handle: spec.handleBase }),
+          ...(spec.model === undefined ? {} : { model: { provider: spec.model.provider, model: spec.model.model } }),
+        })
+        if (spec.description !== undefined) entry.member.description = spec.description
+        return { memberId: entry.member.memberId, handle: entry.member.handle }
+      },
       getMainEntries: inboxAndStream.getMainEntries,
       setMainEntries: inboxAndStream.setMainEntries,
       clearInboxForThread: inboxAndStream.clearInboxForThread,
@@ -159,6 +172,7 @@ export async function createClientBench(options?: ClientTestBenchOptions) {
         joinWorkspace: projectsAndMembers.joinWorkspace,
         leaveWorkspace: projectsAndMembers.leaveWorkspace,
         addMember: projectsAndMembers.addMember,
+        createEphemeralMember: projectsAndMembers.createEphemeralMember,
         toolCatalog: settingsAndSubscriptions.toolCatalog,
         managerSession,
         newManagerSession,

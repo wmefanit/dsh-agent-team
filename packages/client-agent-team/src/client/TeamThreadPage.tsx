@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type {
   AgentTeamClientMemberStatus,
+  AgentTeamEphemeralDispatchSpec,
   AgentTeamThreadTaskCard,
   AgentTeamProjectRef,
   AgentTeamMemberId,
@@ -16,6 +17,7 @@ import { Button, IconChevronLeftOutlineRegular, IconEditOutlineRegular, Pill, To
 import type { TeamConversationProps } from './slots.ts'
 import type { TeamDraftStore } from './drafts.ts'
 import { TeamComposer } from './TeamComposer.tsx'
+import { EphemeralDispatchDialog } from './EphemeralDispatchDialog.tsx'
 import { diagnosticText, TeamPresenceDot } from './TeamPresenceDot.tsx'
 import { TeamMessage } from './TeamMessage.tsx'
 import { firstSentence, formatRiskClass, formatTaskStatus, taskStatusDot } from './team-formatters.ts'
@@ -55,6 +57,7 @@ interface TeamThreadPageProps {
   readonly threadObservations: TeamConversationProps['threadObservations']
   readonly subscribeChanges: TeamConversationProps['subscribeChanges']
   readonly loadMembers: TeamConversationProps['loadMembers']
+  readonly createEphemeralMember: TeamConversationProps['createEphemeralMember']
   readonly drafts: TeamDraftStore
   readonly getAttachment: TeamConversationProps['getAttachment']
   readonly openAttachment?: TeamConversationProps['openAttachment']
@@ -84,7 +87,7 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
   const {
     workspaceId, humanName, humanAvatarUrl, projectRef, taskRef, threadRef, taskNumber, backToWorkspace, selectProject, selectThread, selectDiscussion, resolveTaskRefs, resolveThreadRefs, openMemberSession, putAttachment,
     loadProjects, readThread, loadThreadHistory, threadObservations,
-    subscribeChanges, loadMembers, drafts, getAttachment, openAttachment, loadAttachmentApplications, reply, changeAttention, transferTask, changeTask, promoteThread, renameThread, resolveMessageRefs, t,
+    subscribeChanges, loadMembers, createEphemeralMember, drafts, getAttachment, openAttachment, loadAttachmentApplications, reply, changeAttention, transferTask, changeTask, promoteThread, renameThread, resolveMessageRefs, t,
   } = props
   const threadRequest = { threadRef, ...(taskRef === undefined ? {} : { taskRef }) }
   const [projectView, setProjectView] = useState<AgentTeamView>()
@@ -92,6 +95,7 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
   const [confirmingAccept, setConfirmingAccept] = useState(false)
   const [openCard, setOpenCard] = useState<AgentTeamMessageRef>()
   const [transferDialogOpen, setTransferDialogOpen] = useState(false)
+  const [ephemeralOpen, setEphemeralOpen] = useState(false)
   const mountedRef = useRef(false)
   const supplementalRef = useRef<Promise<void>>(undefined)
   const supplementalPendingRef = useRef(false)
@@ -114,7 +118,7 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
   const applySupplemental = async (): Promise<boolean> => {
     try {
       const [loadedMembers, loadedView] = await Promise.all([
-        loadMembers({ workspaceId }),
+        loadMembers({ workspaceId, threadRef }),
         loadProjects({ workspaceId, ...(projectRef === undefined ? {} : { projectRef }), threadRef, includeActivities: false, limit: 1 }),
       ])
       if (!mountedRef.current) return false
@@ -149,7 +153,7 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
   const refreshMembers = async (): Promise<void> => {
     if (!mountedRef.current) return
     try {
-      const loaded = await loadMembers({ workspaceId })
+      const loaded = await loadMembers({ workspaceId, threadRef })
       if (!mountedRef.current) return
       if (loaded.ok) setMembers(loaded.value); else controller.reportError(loaded.error.message)
     } catch (cause) {
@@ -165,6 +169,19 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
     flashMessage, setReplyTarget, setPendingFiles, sendReply, commit, applyTaskCommit,
   } = controller
   const followerIds = followerObservation.ids
+  const composerMembers = useMemo(
+    () => members.filter(status => status.ephemeral === undefined || (status.ephemeral.threadRef === threadRef && status.ephemeral.archivedAt === undefined)),
+    [members, threadRef],
+  )
+  const dispatchEphemeral = async (spec: AgentTeamEphemeralDispatchSpec): Promise<void> => {
+    const result = await createEphemeralMember({ requestId: mintRequestId(), workspaceId, threadRef, ...spec })
+    if (!result.ok) throw new Error(result.error.message)
+    const handle = result.value.status.member.handle.replace(/^@/, '')
+    const current = drafts.getSnapshot(draftKey).draft
+    const separator = current === '' || /\s$/u.test(current) ? '' : ' '
+    drafts.writeDraft(draftKey, `${current}${separator}@${handle} `)
+    await refreshMembers()
+  }
 
   useEffect(() => {
     if (confirmingAccept && task?.resolution === 'accepted') setConfirmingAccept(false)
@@ -229,7 +246,7 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
   const transferCandidates = useMemo(() => {
     if (task === undefined) return { members: [] as AgentTeamClientMemberStatus[], human: false }
     const roster = members
-      .filter(status => status.member.state === 'enabled' && status.member.memberId !== task.accountable)
+      .filter(status => status.member.state === 'enabled' && status.member.memberId !== task.accountable && status.ephemeral === undefined)
       .sort((left, right) => `@${left.member.handle}`.localeCompare(`@${right.member.handle}`))
     const human = projectView?.humanMemberId !== undefined && task.accountable !== projectView.humanMemberId
     return { members: roster, human }
@@ -661,7 +678,7 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
           </div>
         : <TeamComposer
       key={draftKey}
-      members={members}
+      members={composerMembers}
       followerMemberIds={followerIds}
       projectMemberIds={projectMemberIds}
       ownerMemberIds={projectOwnerIds}
@@ -670,6 +687,7 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
       pending={pending}
       {...(error === undefined ? {} : { error })}
       onSubmit={() => { void sendReply() }}
+      onEphemeralClick={() => { setEphemeralOpen(true) }}
       placeholder={t('replyPlaceholder')}
       pendingFiles={pendingFiles}
       onFilesChange={setPendingFiles}
@@ -680,5 +698,6 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
       t={t}
     />
     ) : <div />}
+    <EphemeralDispatchDialog open={ephemeralOpen} onClose={() => { setEphemeralOpen(false) }} members={composerMembers} onSubmit={dispatchEphemeral} t={t} />
   </main>
 }

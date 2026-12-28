@@ -7,6 +7,7 @@ import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import AgentTeam from '../src/index.ts'
+import { ephemeralMemberDomainSpec } from '../src/ephemeral-member-store.ts'
 import { managerSessionDomainSpec } from '../src/manager-session-store.ts'
 import { agentTeamDomainSpec } from '../src/spec.ts'
 import { subscriptionDomainSpec } from '../src/subscription-store.ts'
@@ -111,6 +112,7 @@ describe('manager storage failures during Host lifecycle', () => {
         agentTeamDomainSpec.name,
         subscriptionDomainSpec.name,
         threadTitleDomainSpec.name,
+        ephemeralMemberDomainSpec.name,
       ])
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('manager pointer domain close failed'))
     } finally {

@@ -4,6 +4,7 @@ import type { KvTable } from '@deepseek-ai/dsh-storage-domain'
 import type { SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace'
 import type { MissingReportScope } from './missing-report-nudge.ts'
+import type { AgentTeamEphemeralMemberScope } from './ephemeral-member-store.ts'
 import type {
   AgentTeamActivity,
   AgentTeamActivityMarker,
@@ -425,6 +426,8 @@ export interface AgentTeamAuthorizedPostMainMessageRequest extends AgentTeamPost
 export interface AgentTeamAuthorizedStartThreadRequest extends AgentTeamStartThreadRequest {
   readonly actor: AgentTeamHumanActor | AgentTeamMemberActor
   readonly resolvedAttachments?: readonly AgentTeamMessageAttachment[] | undefined
+  /** Host-minted Thread ref for an atomic ephemeral dispatch; absent mints one as usual. */
+  readonly threadRef?: AgentTeamThreadRef | undefined
 }
 
 export interface AgentTeamAuthorizedMainStreamReadRequest extends AgentTeamMainStreamReadRequest {
@@ -647,6 +650,12 @@ export interface AgentTeamLedgerOptions {
    * address and hash rather than a value it could never predict.
    */
   readonly webhookToken?: () => string
+  /**
+   * Ephemeral Member scope lookup supplied by the Host sidecar store. The
+   * ledger keeps the durable facts; this only narrows where a one-shot Member
+   * may read and write. Absent means every Member is ordinary.
+   */
+  readonly ephemeralMemberOf?: ((memberId: AgentTeamMemberId) => AgentTeamEphemeralMemberScope | undefined) | undefined
 }
 
 /** Internal append result indicating whether this call committed a new record. */
@@ -1164,6 +1173,7 @@ export class AgentTeamLedger {
   /** Host-supplied surface visibility probe; absent means no write is ever exempt. */
   private readonly areFactsVisible?: ((memberId: AgentTeamMemberId, facts: readonly AgentTeamThreadReadFact[], threadRef: AgentTeamThreadRef) => boolean) | undefined
   private readonly areMainEntriesVisible: AgentTeamLedgerOptions['areMainEntriesVisible']
+  private readonly ephemeralMemberOf: AgentTeamLedgerOptions['ephemeralMemberOf']
   private readonly rulesVersion: number
   /** A one-call read set lets notificationFacts and mainNotificationFacts reuse material memberInbox already derived. */
   private notificationReadSet: { readonly memberId: AgentTeamMemberId; readonly facts: Map<AgentTeamThreadRef, readonly AgentTeamThreadReadFact[]>; readonly main: Map<AgentTeamProjectRef, readonly MainUnreadItem[]> } | undefined
@@ -1209,6 +1219,7 @@ export class AgentTeamLedger {
     this.createRef = options.ref ?? (kind => `${kind}:${randomUUID()}`)
     this.areFactsVisible = options.areFactsVisible
     this.areMainEntriesVisible = options.areMainEntriesVisible
+    this.ephemeralMemberOf = options.ephemeralMemberOf
     this.rulesVersion = options.rulesVersion ?? AGENT_TEAM_RULES_VERSION
     this.createWebhookToken = options.webhookToken ?? mintWebhookToken
     this.replay()
@@ -3024,6 +3035,9 @@ export class AgentTeamLedger {
       // resolved.
       options?.authorize?.()
       this.assertHumanActor(request.actor)
+      if (kind === 'team/project-owner-added' && this.isEphemeral(request.memberId)) {
+        throw new Error(`Ephemeral Member '${request.memberId}' cannot own a Project`)
+      }
       const base = { workspaceId: request.workspaceId, projectRef: request.projectRef, memberId: request.memberId,
         ...(responsibility === undefined ? {} : { responsibility }) }
       const problem = this.projectOwnerChangeProblem(this.state, kind, base)
@@ -3260,6 +3274,7 @@ export class AgentTeamLedger {
       const member = this.requireMember(request.memberId)
       if (member.state === 'inactive') throw new Error(`Agent Member '${member.memberId}' is inactive and cannot join a Workspace`)
       if (member.state === 'archived') throw new Error(`Agent Member '${member.memberId}' is archived and cannot join a Workspace`)
+      if (this.isEphemeral(member.memberId)) throw new Error(`Ephemeral Member '${member.memberId}' cannot join another Workspace`)
       if (this.participatesIn(member.memberId, request.workspaceId)) throw new Error(`Agent Member '${member.memberId}' already participates in Workspace '${request.workspaceId}'`)
       // Handles resolve per Workspace: a second live Member with the same
       // handle in the target would make mentions ambiguous there.
@@ -3292,6 +3307,7 @@ export class AgentTeamLedger {
       const member = this.requireMember(request.memberId)
       if (member.state === 'inactive') throw new Error(`Agent Member '${member.memberId}' is already inactive`)
       if (member.state === 'archived') throw new Error(`Agent Member '${member.memberId}' is already archived`)
+      if (this.isEphemeral(member.memberId)) throw new Error(`Ephemeral Member '${member.memberId}' cannot leave its Thread; archive it instead`)
       if (request.workspaceId === member.workspaceId) throw new Error(`Agent Member '${member.memberId}' cannot leave its default Workspace '${request.workspaceId}'; archive the Member instead`)
       if (!this.participatesIn(member.memberId, request.workspaceId)) throw new Error(`Agent Member '${member.memberId}' does not participate in Workspace '${request.workspaceId}'`)
       const threadRefs = this.workspaceThreadRefs(request.workspaceId)
@@ -3376,13 +3392,13 @@ export class AgentTeamLedger {
       const answered = parent === undefined || parent.sender === actor.memberId || (!v2 && parent.sender === AGENT_TEAM_HUMAN_MEMBER_ID)
         ? []
         : [parent.sender]
-      const recipients = this.deliveryRecipientsFor(actor.memberId, projectRef, body, answered)
+      const recipients = this.deliveryRecipientsFor(actor.memberId, projectRef, body, answered, thread.threadRef)
       const existing = this.state.byRequest.get(request.requestId)
       if (existing !== undefined) {
         this.assertSameReply(existing, request, recipients)
         return this.resolved(this.replyResult(existing, v2 ? [] : this.undeliverableRecipients(actor, thread.threadRef, recipients)))
       }
-      this.assertMentionTargets(project, recipients)
+      this.assertMentionTargets(project, recipients, thread.threadRef)
       const deferred = this.deferredThreadWrite(actor.memberId, task, thread, request.baseRevision)
       if (deferred !== undefined) return this.resolved(deferred)
       if (task?.resolution === 'closed') throw new Error(`Task '${task.taskRef}' is closed; reopen it before replying`)
@@ -3421,6 +3437,7 @@ export class AgentTeamLedger {
   postMainMessage(request: AgentTeamAuthorizedPostMainMessageRequest): Promise<AgentTeamLedgerResult<AgentTeamPostMainMessageResult>> {
     return this.enqueue(async () => {
       const actor = this.assertActorForWorkspace(request.actor, request.workspaceId)
+      if (actor.kind === 'member') this.assertNotEphemeral(actor.memberId, 'post to the Main stream')
       const project = this.requireActiveProject(request.workspaceId, request.projectRef)
       const body = request.body.trim()
       if (body === '') throw new Error('message body must not be empty')
@@ -3463,6 +3480,7 @@ export class AgentTeamLedger {
   readMainStream(request: AgentTeamAuthorizedMainStreamReadRequest, select?: (preview: AgentTeamMainStreamReadResult) => number): Promise<AgentTeamLedgerResult<AgentTeamMainStreamReadResult>> {
     return this.enqueue(async () => {
       const actor = this.assertActorForWorkspace(request.actor, request.workspaceId)
+      if (actor.kind === 'member') this.assertNotEphemeral(actor.memberId, 'read the Main stream')
       const project = this.requireActiveProject(request.workspaceId, request.projectRef)
       const existing = this.state.byRequest.get(request.requestId)
       if (existing !== undefined) {
@@ -3498,6 +3516,7 @@ export class AgentTeamLedger {
    */
   previewMainStreamRead(request: AgentTeamAuthorizedMainStreamReadRequest): AgentTeamMainStreamReadResult {
     const actor = this.assertActorForWorkspace(request.actor, request.workspaceId)
+    if (actor.kind === 'member') this.assertNotEphemeral(actor.memberId, 'read the Main stream')
     const project = this.requireActiveProject(request.workspaceId, request.projectRef)
     this.requireRulesVersion2('the Main stream')
     this.requireProjectReadActor(actor, project.projectRef)
@@ -3536,10 +3555,12 @@ export class AgentTeamLedger {
   startThread(request: AgentTeamAuthorizedStartThreadRequest): Promise<AgentTeamLedgerResult<AgentTeamStartThreadResult>> {
     return this.enqueue(async () => {
       const actor = this.assertActorForWorkspace(request.actor, request.workspaceId)
+      if (actor.kind === 'member') this.assertNotEphemeral(actor.memberId, 'start a Thread')
       const project = this.requireActiveProject(request.workspaceId, request.projectRef)
       const body = request.body.trim()
       if (body === '') throw new Error('message body must not be empty')
-      const recipients = this.deliveryRecipientsFor(actor.memberId, project.projectRef, body, [])
+      if (request.threadRef !== undefined && this.state.threads.has(request.threadRef)) throw new Error(`Thread '${request.threadRef}' already exists`)
+      const recipients = this.deliveryRecipientsFor(actor.memberId, project.projectRef, body, [], request.threadRef)
       const existing = this.state.byRequest.get(request.requestId)
       if (existing !== undefined) {
         this.assertSameThreadStart(existing, request, recipients)
@@ -3548,10 +3569,10 @@ export class AgentTeamLedger {
       this.requireRulesVersion2('starting a Thread')
       this.requireProjectWriteActor(actor, project.projectRef)
       this.requireProjectOwnerActor(actor, project.projectRef)
-      this.assertMentionTargets(project, recipients)
+      this.assertMentionTargets(project, recipients, request.threadRef)
       const sequence = this.nextSequence()
       const base = this.operationBase(request, sequence)
-      const threadRef = this.ref('thread')
+      const threadRef = request.threadRef ?? this.ref('thread')
       const taskRef = request.kind === 'task' ? this.ref('task') : undefined
       const accountable = request.kind === 'task' ? this.resolveStartAccountable(project.projectRef, actor, request.accountable, 'starting') : undefined
       if (request.kind !== 'task' && (request.accountable !== undefined || request.sourceThreadRefs !== undefined)) throw new Error('only a Task accepts accountable and sourceThreadRefs')
@@ -3583,6 +3604,7 @@ export class AgentTeamLedger {
   mainStreamHistory(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamMainStreamHistoryRequest): AgentTeamMainStreamHistory {
     this.requireRulesVersion2('the Main stream')
     const authorized = this.assertActorForWorkspace(actor, request.workspaceId)
+    if (authorized.kind === 'member') this.assertNotEphemeral(authorized.memberId, 'read the Main stream')
     const project = this.requireActiveProject(request.workspaceId, request.projectRef)
     this.requireProjectReadActor(authorized, project.projectRef)
     const limit = request.limit ?? 20
@@ -3600,6 +3622,7 @@ export class AgentTeamLedger {
 
   /** One Member's unread Main stream entries, per Project, for the Host's wake: an owner's ordinary unread and every reader's markers. */
   mainNotificationFacts(memberId: AgentTeamMemberId): readonly { readonly project: AgentTeamProject; readonly entries: readonly AgentTeamMainTimelineEntry[] }[] {
+    if (this.isEphemeral(memberId)) return Object.freeze([])
     const result: { project: AgentTeamProject; entries: readonly AgentTeamMainTimelineEntry[] }[] = []
     for (const project of this.state.projects.values()) {
       if (this.visibleProject(project) === undefined || !this.participatesIn(memberId, project.workspaceId)) continue
@@ -3922,6 +3945,10 @@ export class AgentTeamLedger {
       if (request.projectRef !== undefined) return this.writeMainAttention(actor, request)
       const targetMemberId = this.attentionTargetMember(actor, request)
       const { task, thread } = this.threadContextForActor(actor, request.workspaceId, request)
+      const targetEphemeral = this.ephemeralMemberOf?.(targetMemberId)
+      if (targetEphemeral !== undefined && targetEphemeral.threadRef !== thread.threadRef) {
+        throw new Error(`Ephemeral Member '${targetMemberId}' is scoped to Thread '${targetEphemeral.threadRef}'`)
+      }
       const current = this.attentionFor(targetMemberId, thread.threadRef)
       if (request.action === 'follow') {
         // A closed Thread takes one write besides its resolution: the follow that returns somebody to it. Closing
@@ -3961,8 +3988,10 @@ export class AgentTeamLedger {
     // Reading and writing the Main stream both require Project membership, so
     // following one cannot be the door that gets a Member in.
     this.requireProjectWriteActor(actor, project.projectRef)
+    if (actor.kind === 'member') this.assertNotEphemeral(actor.memberId, 'follow the Main stream')
     const projectRef = project.projectRef
     const targetMemberId = this.attentionTargetMember(actor, request)
+    if (this.isEphemeral(targetMemberId)) throw new Error(`Ephemeral Member '${targetMemberId}' only works inside its own Thread and cannot follow the Main stream`)
     const current = this.mainAttentionForFrom(this.state, targetMemberId, projectRef)
     if (request.action === 'follow') {
       if (current !== undefined) throw new Error(`Member is already following the Main stream of Project '${projectRef}'`)
@@ -4008,9 +4037,11 @@ export class AgentTeamLedger {
       // not a sendable peer, and Members in other Workspaces are unreachable.
       const sender = this.assertActorForWorkspace(request.actor, request.workspaceId)
       if (sender.kind !== 'member') throw new Error('agent-team DM requires Member authority')
+      this.assertNotEphemeral(sender.memberId, 'send DMs')
       const body = request.body.trim()
       if (body === '') throw new Error('DM body must not be empty')
       const recipient = this.requireMember(request.recipientMemberId)
+      if (this.isEphemeral(recipient.memberId)) throw new Error(`Ephemeral Member '${recipient.memberId}' cannot receive DMs`)
       if (!this.participatesIn(recipient.memberId, request.workspaceId)) throw new Error(`Agent Member '${recipient.memberId}' is not in Workspace '${request.workspaceId}'`)
       if (recipient.state !== 'enabled') throw new Error(`Agent Member '${recipient.memberId}' is ${recipient.state}; DM delivery requires an enabled Member`)
       if (recipient.memberId === AGENT_TEAM_HUMAN_MEMBER_ID || !recipient.sessionId) throw new Error('DM recipient must be an Agent Member')
@@ -4109,6 +4140,8 @@ export class AgentTeamLedger {
       if (this.visibleProject(project) === undefined) continue
       const workspaceId = project.workspaceId
       if (authorized.kind === 'member' && !this.canReadProjectFrom(this.state, projectRef, authorized.memberId)) continue
+      const ephemeralInbox = authorized.kind === 'member' ? this.ephemeralMemberOf?.(authorized.memberId) : undefined
+      if (ephemeralInbox !== undefined && ephemeralInbox.threadRef !== thread.threadRef) continue
       const unread = this.unreadFor(authorized.memberId, thread.threadRef)
       const reminders = this.remindersFor(authorized.memberId, thread.threadRef)
       if (unread.length === 0 && reminders.length === 0) continue
@@ -4190,11 +4223,13 @@ export class AgentTeamLedger {
         lastActivitySequence: newest.sequence, lastActivityAt: newest.occurredAt,
         relation: accountable ? 'accountable' : executor ? 'executor' : authorized.kind === 'human' || this.isProjectOwnerFrom(this.state, task.projectRef, memberId) ? 'project-owner' : 'none',
         needsAcceptance: task.status === 'in_review' && (authorized.kind === 'human' || this.canVerifyTaskFrom(this.state, task, memberId)) })
+    const ephemeralBoard = authorized.kind === 'member' ? this.ephemeralMemberOf?.(memberId) : undefined
     for (const task of this.state.tasks.values()) {
       if (request.projectRef !== undefined && task.projectRef !== request.projectRef) continue
       const project = this.visibleProject(this.state.projects.get(task.projectRef))
       if (project === undefined || !workspaceIds.includes(project.workspaceId)) continue
       if (authorized.kind === 'member' && !this.canReadProjectFrom(this.state, task.projectRef, memberId)) continue
+      if (ephemeralBoard !== undefined && ephemeralBoard.threadRef !== task.threadRef) continue
       const executor = this.hasActiveClaim(memberId, task.taskRef)
       const accountable = task.accountable === memberId
       if (request.mine === true && !executor && !accountable) continue
@@ -4222,6 +4257,7 @@ export class AgentTeamLedger {
   }
 
   private mainInboxItems(memberId: AgentTeamMemberId, workspaceIds: readonly WorkspaceId[]): readonly AgentTeamMainInboxItem[] {
+    if (this.isEphemeral(memberId)) return Object.freeze([])
     const rows: AgentTeamMainInboxItem[] = []
     for (const project of this.state.projects.values()) {
       if (!workspaceIds.includes(project.workspaceId) || this.visibleProject(project) === undefined) continue
@@ -4630,6 +4666,7 @@ export class AgentTeamLedger {
   private readMainMessage(actor: AgentTeamHumanActor | AgentTeamMemberActor, workspaceId: WorkspaceId, projectRef: AgentTeamProjectRef, messageRef: AgentTeamMessageRef): AgentTeamReadMessageResult {
     this.requireRulesVersion2('the Main stream')
     const authorized = this.assertActorForWorkspace(actor, workspaceId)
+    if (authorized.kind === 'member') this.assertNotEphemeral(authorized.memberId, 'read the Main stream')
     const project = this.requireActiveProject(workspaceId, projectRef)
     this.requireProjectReadActor(authorized, project.projectRef)
     const source = this.state.mainSourceByRef.get(messageRef)
@@ -4676,6 +4713,15 @@ export class AgentTeamLedger {
       const member = this.requireMember(memberId)
       if (!this.participatesIn(member.memberId, request.workspaceId)) throw new Error('Member cannot view another Workspace')
     }
+    const ephemeral = memberId === undefined ? undefined : this.ephemeralMemberOf?.(memberId)
+    if (ephemeral !== undefined) {
+      if (request.projectRef !== undefined && request.projectRef !== ephemeral.projectRef) {
+        throw new Error(`Agent Member '${memberId}' is not authorized for Project '${request.projectRef}'`)
+      }
+      if (request.threadRef !== undefined && request.threadRef !== ephemeral.threadRef) {
+        throw new Error(`Ephemeral Member '${memberId}' is scoped to Thread '${ephemeral.threadRef}'`)
+      }
+    }
     const projectRefFilter = request.projectRef === undefined
       ? undefined
       : this.requireActiveProject(request.workspaceId, request.projectRef).projectRef
@@ -4694,9 +4740,13 @@ export class AgentTeamLedger {
       if (projectRefFilter !== undefined && projectRef !== projectRefFilter) throw new Error(`Thread '${request.threadRef}' does not belong to Project '${request.projectRef}'`)
       if (memberId !== undefined && !this.canReadProjectFrom(this.state, projectRef, memberId)) throw new Error(`Agent Member '${memberId}' is not authorized for Project '${projectRef}'`)
     }
-    const projects = [...this.state.projects.values()].filter(project => project.workspaceId === request.workspaceId
-      && this.visibleProject(project) !== undefined
-      && (memberId === undefined || this.canReadProjectFrom(this.state, project.projectRef, memberId)))
+    if (ephemeral !== undefined && threadRefFilter === undefined) threadRefFilter = ephemeral.threadRef
+    const projects = ephemeral !== undefined
+      ? [...this.state.projects.values()].filter(project => project.workspaceId === request.workspaceId
+        && project.projectRef === ephemeral.projectRef && this.visibleProject(project) !== undefined)
+      : [...this.state.projects.values()].filter(project => project.workspaceId === request.workspaceId
+        && this.visibleProject(project) !== undefined
+        && (memberId === undefined || this.canReadProjectFrom(this.state, project.projectRef, memberId)))
     const projectRefs = new Set(projects.map(project => project.projectRef))
     return { projectRefFilter, threadRefFilter, directoryRequested, projects, projectRefs }
   }
@@ -4798,10 +4848,12 @@ export class AgentTeamLedger {
 
   private assembleViewDirectory(request: AgentTeamViewRequest, memberId: AgentTeamMemberId | undefined,
     { directoryRequested, projectRefFilter }: ViewAccess): AgentTeamView['directory'] {
+    const ephemeralProjectRef = memberId === undefined ? undefined : this.ephemeralMemberOf?.(memberId)?.projectRef
     return !directoryRequested ? undefined : Object.freeze({
       projects: Object.freeze([...this.state.projects.values()].filter(project => project.workspaceId === request.workspaceId
         && this.visibleProject(project) !== undefined
-        && (projectRefFilter === undefined || project.projectRef === projectRefFilter)).map(project => {
+        && (projectRefFilter === undefined || project.projectRef === projectRefFilter)
+        && (ephemeralProjectRef === undefined || project.projectRef === ephemeralProjectRef)).map(project => {
         const subscriptions = this.subscriptionsOfProject(project.projectRef)
         return Object.freeze({
           project,
@@ -4815,6 +4867,7 @@ export class AgentTeamLedger {
         })
       })),
       memberIds: Object.freeze([...this.state.members.values()].filter(member => member.state !== 'inactive' && member.state !== 'archived'
+        && this.ephemeralMemberOf?.(member.memberId) === undefined
         && this.participatesIn(member.memberId, request.workspaceId)).map(member => member.memberId)),
     })
   }
@@ -4842,6 +4895,7 @@ export class AgentTeamLedger {
         .filter(memberId => {
           const state = this.state.members.get(memberId)?.state
           return state !== undefined && state !== 'inactive' && state !== 'archived'
+            && this.ephemeralMemberOf?.(memberId) === undefined
             && this.canReadProjectFrom(this.state, projectRef, memberId)
         }).sort().map(memberId => Object.freeze({ projectRef, memberId })))),
       owners: Object.freeze([...projectRefs].flatMap(projectRef => this.projectOwnersOf(projectRef))),
@@ -5016,6 +5070,7 @@ export class AgentTeamLedger {
    */
   private notifyRecipientLiveFrom(projection: Projection, projectRef: AgentTeamProjectRef, memberId: AgentTeamMemberId): boolean {
     if (memberId === AGENT_TEAM_HUMAN_MEMBER_ID) return true
+    if (this.ephemeralMemberOf?.(memberId) !== undefined) return false
     if (projection.rulesVersion >= 9) return this.canReadProjectFrom(projection, projectRef, memberId)
     return this.isProjectMemberFrom(projection, projectRef, memberId)
   }
@@ -8198,6 +8253,7 @@ export class AgentTeamLedger {
   private prepareReadReceiptFrom(projection: Projection, memberId: AgentTeamMemberId, workspaceId: WorkspaceId, request: { threadRef?: AgentTeamThreadRef | undefined; taskRef?: AgentTeamTaskRef | undefined; selectedThroughSequence?: number | undefined }): PreparedReadReceipt {
     const { task, thread, projectRef } = this.threadContextFrom(projection, workspaceId, request)
     if (memberId !== AGENT_TEAM_HUMAN_MEMBER_ID) {
+      this.assertEphemeralThread(memberId, thread.threadRef, 'read')
       const member = projection.members.get(memberId)
       if (member === undefined || !this.participatesInProjectWorkspaceFrom(projection, projectRef, member.memberId)) {
         throw new Error(`Agent Member '${memberId}' is not authorized for Project '${projectRef}'`)
@@ -8755,6 +8811,7 @@ export class AgentTeamLedger {
     const found = new Set<AgentTeamMemberId>([AGENT_TEAM_HUMAN_MEMBER_ID])
     for (const attention of projection.mainAttention.values()) {
       if (attention.projectRef !== projectRef) continue
+      if (this.isEphemeral(attention.memberId)) continue
       if (!this.canReadProjectFrom(projection, projectRef, attention.memberId)) continue
       found.add(attention.memberId)
     }
@@ -8853,13 +8910,39 @@ export class AgentTeamLedger {
   }
 
 
-  private assertMentionTargets(project: AgentTeamProject, recipients: readonly AgentTeamMemberId[]): void {
+  private assertMentionTargets(project: AgentTeamProject, recipients: readonly AgentTeamMemberId[], threadRef?: AgentTeamThreadRef): void {
     for (const memberId of recipients) {
       if (memberId === AGENT_TEAM_HUMAN_MEMBER_ID) continue
       const member = this.requireMember(memberId)
       if (member.state === 'inactive' || member.state === 'archived' || !this.participatesIn(member.memberId, project.workspaceId)) {
         throw new Error(`Agent Member '${memberId}' is not authorized for Project '${project.projectRef}'`)
       }
+      const ephemeral = this.ephemeralMemberOf?.(memberId)
+      if (ephemeral !== undefined && (member.state !== 'enabled' || ephemeral.archivedAt !== undefined
+        || threadRef === undefined || ephemeral.threadRef !== threadRef)) {
+        throw new Error(`Ephemeral Member '${memberId}' is not authorized for Project '${project.projectRef}'`)
+      }
+    }
+  }
+
+  /** Whether one Member is an ephemeral (one-shot) worker recorded by the Host sidecar. */
+  private isEphemeral(memberId: AgentTeamMemberId): boolean {
+    return this.ephemeralMemberOf?.(memberId) !== undefined
+  }
+
+  /** Refuse an ephemeral Member outside the one Thread it was dispatched into. */
+  private assertEphemeralThread(memberId: AgentTeamMemberId, threadRef: AgentTeamThreadRef, access: 'read' | 'write' = 'write'): void {
+    const scope = this.ephemeralMemberOf?.(memberId)
+    if (scope === undefined) return
+    if (scope.threadRef !== threadRef) {
+      throw new Error(`Ephemeral Member '${memberId}' is scoped to Thread '${scope.threadRef}' and cannot ${access === 'read' ? 'read' : 'write'} Thread '${threadRef}'`)
+    }
+  }
+
+  /** Refuse an ephemeral Member on Project-wide surfaces (Main stream, DMs, other Workspaces). */
+  private assertNotEphemeral(memberId: AgentTeamMemberId, what: string): void {
+    if (this.ephemeralMemberOf?.(memberId) !== undefined) {
+      throw new Error(`Ephemeral Member '${memberId}' only works inside its own Thread and cannot ${what}`)
     }
   }
 
@@ -8922,6 +9005,9 @@ export class AgentTeamLedger {
     const accountable = requested ?? (actor.kind === 'member' ? actor.memberId : AGENT_TEAM_HUMAN_MEMBER_ID)
     if (accountable !== AGENT_TEAM_HUMAN_MEMBER_ID) {
       const member = this.requireMember(accountable)
+      if (this.isEphemeral(accountable)) {
+        throw new Error(`Ephemeral Member '${member.handle}' cannot be accountable for a Task (accountable_target_invalid) — ${recoveryFor('accountable_target_invalid').sentence({})}`)
+      }
       if (member.state !== 'enabled' || !this.isProjectOwnerFrom(this.state, projectRef, accountable)) {
         throw new Error(`Task accountable '${member.handle}' must be an enabled Project owner or the Human (accountable_target_invalid) — ${recoveryFor('accountable_target_invalid').sentence({})}`)
       }
@@ -8935,6 +9021,9 @@ export class AgentTeamLedger {
    */
   private resolveTransferTarget(projectRef: AgentTeamProjectRef, requested: AgentTeamMemberId): AgentTeamMemberId {
     const member = this.requireMember(requested)
+    if (this.isEphemeral(requested)) {
+      throw new Error(`Ephemeral Member '${member.handle}' cannot be accountable for a Task (accountable_target_invalid) — ${recoveryFor('accountable_target_invalid').sentence({})}`)
+    }
     if (member.state !== 'enabled' || !this.takesPartInProjectFrom(this.state, projectRef, requested)) {
       throw new Error(`Task accountable '${member.handle}' must be an enabled Member of this Workspace or the Human (accountable_target_invalid) — ${recoveryFor('accountable_target_invalid').sentence({})}`)
     }
@@ -9508,6 +9597,7 @@ export class AgentTeamLedger {
     const task = this.requireTask(workspaceId, taskRef)
     const thread = this.requireThread(task.threadRef)
     this.assertThreadProjectActive(task.projectRef)
+    if (actor.kind === 'member') this.assertEphemeralThread(actor.memberId, thread.threadRef, access)
     if (this.state.rulesVersion >= 2) {
       if (access === 'read') this.requireProjectReadActor(actor, task.projectRef)
       else this.requireProjectWriteActor(actor, task.projectRef)
@@ -9761,6 +9851,12 @@ export class AgentTeamLedger {
     return context
   }
 
+  /** Resolve one Thread for a Human-initiated ephemeral dispatch; throws when the Thread is not in the Workspace or its Project is archived. */
+  resolveEphemeralDispatchThread(workspaceId: WorkspaceId, threadRef: AgentTeamThreadRef): { readonly threadRef: AgentTeamThreadRef; readonly projectRef: AgentTeamProjectRef } {
+    const { thread, projectRef } = this.threadContextFrom(this.state, workspaceId, { threadRef })
+    return Object.freeze({ threadRef: thread.threadRef, projectRef })
+  }
+
   private threadContextForActor(
     actor: AgentTeamHumanActor | AgentTeamMemberActor,
     workspaceId: WorkspaceId,
@@ -9769,6 +9865,7 @@ export class AgentTeamLedger {
   ): { readonly task?: AgentTeamTask; readonly thread: AgentTeamThread; readonly projectRef: AgentTeamProjectRef } {
     const resolved = this.threadContextFrom(this.state, workspaceId, request)
     if (actor.kind === 'member') {
+      this.assertEphemeralThread(actor.memberId, resolved.thread.threadRef, access)
       if (this.state.rulesVersion >= 2) {
         if (access === 'read') this.requireProjectReadActor(actor, resolved.projectRef)
         else this.requireProjectWriteActor(actor, resolved.projectRef)
@@ -10046,12 +10143,14 @@ export class AgentTeamLedger {
    * written name never notifies two different Members; enrollment reserves the
    * literal, so that yield only ever covers data predating the reservation.
    */
-  private mentionCandidatesFor(projectRef: AgentTeamProjectRef): readonly AgentTeamBodyMentionCandidate[] {
+  private mentionCandidatesFor(projectRef: AgentTeamProjectRef, threadRef?: AgentTeamThreadRef): readonly AgentTeamBodyMentionCandidate[] {
     const workspaceId = this.state.projects.get(projectRef)?.workspaceId
     const candidates: AgentTeamBodyMentionCandidate[] = [{ memberId: AGENT_TEAM_HUMAN_MEMBER_ID, handle: this.humanHandle }]
     for (const member of this.state.members.values()) {
       if (member.state === 'inactive' || member.state === 'archived') continue
       if (workspaceId === undefined || !this.participatesIn(member.memberId, workspaceId)) continue
+      const ephemeral = this.ephemeralMemberOf?.(member.memberId)
+      if (ephemeral !== undefined && (ephemeral.archivedAt !== undefined || threadRef === undefined || ephemeral.threadRef !== threadRef)) continue
       candidates.push({ memberId: member.memberId, handle: member.handle })
     }
     return this.withHumanAlias(candidates)
@@ -10067,6 +10166,7 @@ export class AgentTeamLedger {
     const memberIds: AgentTeamMemberId[] = [AGENT_TEAM_HUMAN_MEMBER_ID]
     for (const member of this.state.members.values()) {
       if (member.state === 'inactive' || member.state === 'archived') continue
+      if (this.ephemeralMemberOf?.(member.memberId) !== undefined) continue
       if (!this.canReadProjectFrom(this.state, projectRef, member.memberId)) continue
       memberIds.push(member.memberId)
     }
@@ -10109,8 +10209,9 @@ export class AgentTeamLedger {
     projectRef: AgentTeamProjectRef,
     body: string,
     answered: readonly AgentTeamMemberId[],
+    threadRef?: AgentTeamThreadRef,
   ): readonly AgentTeamMemberId[] {
-    const candidates = this.mentionCandidatesFor(projectRef)
+    const candidates = this.mentionCandidatesFor(projectRef, threadRef)
     const resolution = resolveBodyMentions(body, candidates, sender)
     // `@all` stands for its expansion as of this write: the Member set is
     // snapshotted into the recipient list, so a later roster change cannot

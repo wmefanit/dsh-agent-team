@@ -99,6 +99,7 @@ function useMemberSessionFollow(
 
 export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, addMember, updateMember, recoverMember, recycleMember, archiveMember, joinWorkspace, leaveWorkspace, loadModels, loadMemberReminders, cancelMemberReminder, loadWorkerRuns, stopWorker, inspectWorker, memberSessionId, openMemberSession, delegatedStaffing, onCreatingChange, t }: TeamAgentsPanelProps) {
   const [members, setMembers] = useState<readonly AgentTeamClientMemberStatus[]>([])
+  const [archivedEphemerals, setArchivedEphemerals] = useState<readonly AgentTeamClientMemberStatus[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string>()
   const [savedRefreshFailed, setSavedRefreshFailed] = useState(false)
@@ -126,6 +127,8 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
   const loadedRef = useRef(false)
   const mountedRef = useRef(false)
   const editAwaitingRefresh = useRef(false)
+  const archivedLoadedRef = useRef(false)
+  const archivedSequenceRef = useRef(0)
   // Workspace and presence wakes can overlap; only the newest issuance may update the roster or its error.
   const refreshSequenceRef = useRef(0)
   const refresh = useCallback(async () => {
@@ -137,8 +140,11 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
       // A panel the user already left changes nothing; the key-remounted successor owns the roster state now.
       if (!mountedRef.current || sequence !== refreshSequenceRef.current) return
       if (result.ok) {
-        const next = result.value.filter(status => status.member.state !== 'inactive' && status.member.state !== 'archived')
+        const next = result.value.filter(status => status.member.state !== 'inactive' && status.member.state !== 'archived' && status.ephemeral?.archivedAt === undefined)
+        const archived = result.value.filter(status => status.ephemeral !== undefined
+          && (status.ephemeral.archivedAt !== undefined || status.member.state === 'inactive' || status.member.state === 'archived'))
         setMembers(next)
+        if (archived.length > 0) setArchivedEphemerals(archived)
         followRollover(next)
         setError(undefined)
         setSavedRefreshFailed(false)
@@ -161,6 +167,24 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
     editAwaitingRefresh.current = true
     return refresh()
   }, [refresh])
+  const loadArchivedEphemerals = useCallback(async () => {
+    const sequence = archivedSequenceRef.current + 1
+    archivedSequenceRef.current = sequence
+    try {
+      const result = await loadMembers({ workspaceId, includeArchivedEphemeral: true })
+      if (!mountedRef.current || sequence !== archivedSequenceRef.current) return
+      if (!result.ok) {
+        setError(result.error.message)
+        return
+      }
+      const archived = result.value.filter(status => status.ephemeral !== undefined
+        && (status.ephemeral.archivedAt !== undefined || status.member.state === 'inactive' || status.member.state === 'archived'))
+      setArchivedEphemerals(archived)
+      archivedLoadedRef.current = true
+    } catch (cause) {
+      if (mountedRef.current && sequence === archivedSequenceRef.current) setError(cause instanceof Error ? cause.message : String(cause))
+    }
+  }, [loadMembers, workspaceId])
 
   useEffect(() => {
     mountedRef.current = true
@@ -256,7 +280,7 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
 
   // `members` is empty both before the first successful load and after a failed
   // one, so claiming the roster is empty additionally requires a clear error.
-  const showEmptyRoster = !loading && error === undefined && members.length === 0
+  const showEmptyRoster = !loading && error === undefined && members.length === 0 && archivedEphemerals.length === 0
 
   return (
     <div className={css.panel}>
@@ -302,15 +326,28 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
           </Tooltip>
         )}
       >
-        {loading && members.length === 0 && <p className={css.emptyState}>{t('loadingAgents')}</p>}
+        {loading && members.length === 0 && archivedEphemerals.length === 0 && <p className={css.emptyState}>{t('loadingAgents')}</p>}
         {showEmptyRoster && <p className={css.emptyState}>{t('emptyAgents')}</p>}
         <div className={css.agentList}>
           {orderedMembers.map(status => (
             <SortableRow key={status.member.memberId} drag={drag} orderKey={status.member.memberId}>
-              <AgentRow workspaceId={workspaceId} leaveWorkspace={leaveWorkspace} status={status} {...(memberSessionId === undefined ? {} : { current: status.member.sessionId === memberSessionId })} updateMember={updateMember} recoverMember={recoverMember} recycleMember={recycleMember} archiveMember={archiveMember} loadModels={loadModels} loadMemberReminders={loadMemberReminders} cancelMemberReminder={cancelMemberReminder} loadWorkerRuns={loadWorkerRuns} stopWorker={stopWorker} inspectWorker={inspectWorker} openMemberSession={openMemberSession} delegatedStaffing={delegatedStaffing} onUpdated={refresh} onEditCommitted={refreshAfterCommit} t={t} />
+              <AgentRow workspaceId={workspaceId} leaveWorkspace={leaveWorkspace} status={status} {...(memberSessionId === undefined ? {} : { current: status.member.sessionId === memberSessionId })} updateMember={updateMember} recoverMember={recoverMember} recycleMember={recycleMember} archiveMember={archiveMember} loadModels={loadModels} loadMemberReminders={loadMemberReminders} cancelMemberReminder={cancelMemberReminder} loadWorkerRuns={loadWorkerRuns} stopWorker={stopWorker} inspectWorker={inspectWorker} openMemberSession={openMemberSession} delegatedStaffing={delegatedStaffing} onUpdated={refresh} onEditCommitted={refreshAfterCommit} {...(archivedLoadedRef.current ? { onArchivedChanged: loadArchivedEphemerals } : {})} t={t} />
             </SortableRow>
           ))}
         </div>
+        <details className={css.archivedEphemerals} onToggle={event => {
+          if (event.currentTarget.open) void loadArchivedEphemerals()
+        }}>
+          <summary className={css.archivedSummary}>{archivedLoadedRef.current ? t('ephemeralArchivedToggle', { count: archivedEphemerals.length }) : t('ephemeralArchivedShow')}</summary>
+          <div className={css.agentList}>
+            {archivedEphemerals.map(status => <div key={status.member.memberId} className={css.agentRow} data-agent-row>
+              <div className={`${css.agentSelect} ${css.agentSelectStatic}`} title={status.ephemeral === undefined ? undefined : t('ephemeralThreadHint', { thread: status.ephemeral.threadRef })}>
+                <TeamMemberIdentity status={status} name={status.member.handle.replace(/^@/, '')} className={css.agentCopy} t={t} />
+                <span className={css.ephemeralBadge}>{t('ephemeralArchivedBadge')}</span>
+              </div>
+            </div>)}
+          </div>
+        </details>
       </TeamSidebarSection>
       {!formOpen && error !== undefined && (
         <div className={css.retryError} role="alert">
@@ -325,7 +362,7 @@ export function TeamAgentsPanel({ workspaceId, loadMembers, subscribeChanges, ad
   )
 }
 
-function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, recoverMember, recycleMember, archiveMember, loadModels, loadMemberReminders, cancelMemberReminder, loadWorkerRuns, stopWorker, inspectWorker, openMemberSession, delegatedStaffing, onUpdated, onEditCommitted, t }: {
+function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, recoverMember, recycleMember, archiveMember, loadModels, loadMemberReminders, cancelMemberReminder, loadWorkerRuns, stopWorker, inspectWorker, openMemberSession, delegatedStaffing, onUpdated, onEditCommitted, onArchivedChanged, t }: {
   readonly workspaceId: WorkspaceId
   readonly leaveWorkspace: TeamSidebarProps['leaveWorkspace']
   readonly status: AgentTeamClientMemberStatus
@@ -345,6 +382,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
   readonly delegatedStaffing?: TeamSidebarProps['delegatedStaffing']
   readonly onUpdated: () => Promise<void> | void
   readonly onEditCommitted: () => Promise<void> | void
+  readonly onArchivedChanged?: (() => Promise<void>) | undefined
   readonly t: TeamSidebarProps['t']
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
@@ -393,6 +431,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
       setArchiving(false)
       archiveRequest.current = undefined
       await onUpdated()
+      if (onArchivedChanged !== undefined) void onArchivedChanged()
     } catch (cause) {
       setRowAlert(cause instanceof Error ? cause.message : String(cause))
     } finally {
@@ -410,6 +449,7 @@ function AgentRow({ workspaceId, leaveWorkspace, status, current, updateMember, 
           })
         }}>
           <TeamMemberIdentity status={status} name={status.member.handle.replace(/^@/, '')} className={css.agentCopy} t={t} />
+          {status.ephemeral !== undefined && <span className={css.ephemeralBadge} title={t('ephemeralThreadHint', { thread: status.ephemeral.threadRef })}>{t(status.ephemeral.archivedAt === undefined ? 'ephemeralBadge' : 'ephemeralArchivedBadge')}</span>}
         </button>
         <span className={css.rowMenu}>
           <TeamRowMenu

@@ -1,5 +1,6 @@
 /** Remote contracts for threads, the main stream, tasks, claims, attention, reminders and the Inbox. */
 import type { WorkspaceId } from "@deepseek-ai/dsh-workspace"
+import type { AgentTeamEphemeralDispatchSpec } from "./membership-requests.ts"
 import type {
   AgentTeamAgentMember,
   AgentTeamAttachmentId,
@@ -242,6 +243,8 @@ export interface AgentTeamStartThreadRequest {
   readonly accountable?: AgentTeamMemberId
   readonly attachments?: readonly AgentTeamAttachmentId[] | undefined
   readonly attachmentPaths?: readonly string[] | undefined
+  /** Human only: dispatch one ephemeral Member into the new Thread as part of starting it. */
+  readonly ephemeral?: AgentTeamEphemeralDispatchSpec | undefined
 }
 
 

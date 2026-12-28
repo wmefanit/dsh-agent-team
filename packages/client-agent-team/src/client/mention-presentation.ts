@@ -54,6 +54,9 @@ function matchesQuery(status: AgentTeamClientMemberStatus, query: string): boole
 export function mentionCandidatesFor(members: readonly AgentTeamClientMemberStatus[], query: string): readonly AgentTeamClientMemberStatus[] {
   return members.filter(status => status.member.state !== 'inactive'
     && status.member.state !== 'archived'
+    && status.ephemeral?.archivedAt === undefined
+    && status.availability !== 'inactive'
+    && status.availability !== 'archived'
     && matchesQuery(status, query))
 }
 

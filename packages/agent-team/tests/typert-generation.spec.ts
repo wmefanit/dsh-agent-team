@@ -25,6 +25,7 @@ const EXPECTED_REMOTE_METHODS = [
   'changeAttention',
   'changeTask',
   'changes',
+  'createEphemeralMember',
   'createProject',
   'createSubscription',
   'deleteSubscription',
