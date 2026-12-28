@@ -62,6 +62,8 @@ import type {
   AgentTeamThreadReadResult,
   AgentTeamPromoteThreadRequest,
   AgentTeamPromoteThreadResult,
+  AgentTeamRenameThreadRequest,
+  AgentTeamRenameThreadResult,
   AgentTeamTaskRequest,
   AgentTeamTaskResult,
   AgentTeamStartThreadRequest,
@@ -230,6 +232,8 @@ export type TeamConversationProps = PropsRuntime<'main'> & PropsLocale<'team'> &
   transferTask: (request: AgentTeamTransferTaskRequest) => Promise<RemoteResult<AgentTeamTransferTaskResult>>
   changeTask: (request: AgentTeamTaskRequest) => Promise<RemoteResult<AgentTeamTaskResult>>
   promoteThread: (request: AgentTeamPromoteThreadRequest) => Promise<RemoteResult<AgentTeamPromoteThreadResult>>
+  /** Sets a Thread's display title; the Host checks the actor and leaves the ledger untouched. */
+  renameThread: (request: AgentTeamRenameThreadRequest) => Promise<RemoteResult<AgentTeamRenameThreadResult>>
   resolveTaskRefs: (request: AgentTeamResolveTaskRefsRequest) => Promise<RemoteResult<AgentTeamResolveTaskRefsResult>>
   resolveThreadRefs: (request: AgentTeamResolveThreadRefsRequest) => Promise<RemoteResult<AgentTeamResolveThreadRefsResult>>
   /** Read-only reply-parent lookup; the Thread face fills its quote blocks from it. */

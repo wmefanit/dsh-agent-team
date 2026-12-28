@@ -80,6 +80,7 @@ import { newestEndedRuns, WorkerRefusal, WorkerRegistry, workerTaskPreview, WORK
 import { readWorkerHistory } from './worker-inspection.ts'
 import { agentTeamDomainSpec } from './spec.ts'
 import { subscriptionDomainSpec } from './subscription-store.ts'
+import { normalizeThreadTitle, threadTitleDomainSpec, ThreadTitleStore, type AgentTeamThreadTitleRecord } from './thread-title-store.ts'
 import { ManagerSessionStore, managerSessionDomainSpec } from './manager-session-store.ts'
 import { MANAGER_BUNDLED_SKILLS_DIRECTORY, ManagerSessionRuntime } from './manager-session.ts'
 import type { ManagerPrivateMemory } from './manager-context.ts'
@@ -178,12 +179,20 @@ import type {
   AgentTeamResolveTaskRefsResult,
   AgentTeamResolveThreadRefsRequest,
   AgentTeamResolveThreadRefsResult,
+  AgentTeamResolvedThreadRef,
+  AgentTeamMainTimelineEntry,
+  AgentTeamMainThreadCard,
+  AgentTeamThreadTaskCard,
+  AgentTeamTaskBoardItem,
+  AgentTeamInboxItem,
   AgentTeamTaskRef,
   AgentTeamThreadRef,
   AgentTeamOperation,
   AgentTeamOperationReceipt,
   AgentTeamPromoteThreadRequest,
   AgentTeamPromoteThreadResult,
+  AgentTeamRenameThreadRequest,
+  AgentTeamRenameThreadResult,
   AgentTeamPutAttachmentRequest,
   AgentTeamPutAttachmentResult,
   AgentTeamRecoverMemberRequest,
@@ -308,6 +317,7 @@ import type {
 
 export { agentTeamDomainSpec, agentTeamOperationSchema } from './spec.ts'
 export { subscriptionDomainSpec } from './subscription-store.ts'
+export { threadTitleDomainSpec } from './thread-title-store.ts'
 export { SubscriptionScheduler, type SubscriptionAdmissionPolicy, type SubscriptionCheckpoint, type SubscriptionRunOutcome } from './subscription-runtime.ts'
 export { baselineIdsOf, failureTail, missingCredentials, probeShellFamily, runSubscriptionScript, type ShellFamilyProbe, type SubscriptionCredentials, type SubscriptionRunReport } from './subscription-runner.ts'
 export {
@@ -610,6 +620,13 @@ export default class AgentTeam extends TypertRemoteService {
   private legacyAdoptionStarted = false
   private presenceEpoch = 0
   private readonly changeWaiters = new Set<ChangeWaiter>()
+  // Thread display titles are presentation metadata outside the ledger; the
+  // records and epoch are process-local caches of the private title domain.
+  private titleDomain?: Domain<typeof threadTitleDomainSpec>
+  private titleStore?: ThreadTitleStore
+  private readonly threadTitleRecords = new Map<AgentTeamThreadRef, AgentTeamThreadTitleRecord>()
+  private titleEpoch = 0
+  private titleWriteTail: Promise<void> = Promise.resolve()
   private workerExposure: boolean
   private delegatedStaffingExposure = new Map<AgentTeamMemberId, boolean>()
 
@@ -1267,8 +1284,16 @@ export default class AgentTeam extends TypertRemoteService {
     const storageDomain = this.openTeamStorage()
     const domain = await storageDomain.open(agentTeamDomainSpec)
     const subscriptionDomain = await storageDomain.open(subscriptionDomainSpec)
+    const titleDomain = await storageDomain.open(threadTitleDomainSpec)
+    const titleStore = new ThreadTitleStore(titleDomain.table('titles'))
+    for (const [, record] of titleStore.entries()) {
+      this.threadTitleRecords.set(record.threadRef, record)
+      this.titleEpoch = Math.max(this.titleEpoch, record.revision)
+    }
+    this.titleDomain = titleDomain
+    this.titleStore = titleStore
     const { managerDomain, createRuntime } = await this.prepareManagerRuntime(storageDomain)
-    this.ctx.effect(() => () => this.disposeHost({ domain, subscriptionDomain, managerDomain }), 'agentTeam.dispose')
+    this.ctx.effect(() => () => this.disposeHost({ domain, subscriptionDomain, titleDomain, managerDomain }), 'agentTeam.dispose')
     this.domain = domain
     const ledger = this.createLedger(domain)
     this.ledger = ledger
@@ -1446,9 +1471,10 @@ export default class AgentTeam extends TypertRemoteService {
     })
   }
 
-  private async disposeHost({ domain, subscriptionDomain, managerDomain }: {
+  private async disposeHost({ domain, subscriptionDomain, titleDomain, managerDomain }: {
     readonly domain: Domain<typeof agentTeamDomainSpec>
     readonly subscriptionDomain: Domain<typeof subscriptionDomainSpec>
+    readonly titleDomain: Domain<typeof threadTitleDomainSpec>
     readonly managerDomain: Domain<typeof managerSessionDomainSpec> | undefined
   }): Promise<void> {
     this.accepting = false
@@ -1503,8 +1529,10 @@ export default class AgentTeam extends TypertRemoteService {
         `agent-team: manager pointer domain close failed: ${failureMessage(error)}`,
       )
     }
+    await this.titleWriteTail
     await domain.close()
     await subscriptionDomain.close()
+    await titleDomain.close()
     await this.backend?.close()
   }
 
@@ -1730,7 +1758,7 @@ export default class AgentTeam extends TypertRemoteService {
       seen.add(threadRef)
       return true
     })
-    return Object.freeze({ resolved: Object.freeze(this.requireLedger().resolveThreadRefs(request.workspaceId, threadRefs)) })
+    return this.withThreadTitleInResolvedThreadRefs(Object.freeze({ resolved: Object.freeze(this.requireLedger().resolveThreadRefs(request.workspaceId, threadRefs)) }))
   }
 
   /** Read-only lookup resolving each reply's parent into its author and excerpt. */
@@ -2647,6 +2675,12 @@ export default class AgentTeam extends TypertRemoteService {
     return this.promoteThreadAs(this.humanCall(request.workspaceId), request)
   }
 
+  /** Human rename of one Thread's display title; the anchor Message and Task stay untouched. */
+  @Remote('renameThread')
+  async renameThread(request: AgentTeamRenameThreadRequest): Promise<AgentTeamRenameThreadResult> {
+    return this.renameThreadAs(this.humanCall(request.workspaceId), request)
+  }
+
   /**
    * Human-only Task responsibility transfer. It shares the ledger path, the request/result contract, and the
    * authority rules with `transferTaskForAgent`: the Host decides whether the actor may move this Task and whether
@@ -3104,7 +3138,7 @@ export default class AgentTeam extends TypertRemoteService {
   @Remote('view')
   view(request: AgentTeamViewRequest): AgentTeamView {
     this.requireWorkspace(request.workspaceId)
-    return this.requireLedger().view(request)
+    return this.withThreadTitleInView(this.requireLedger().view(request))
   }
 
   /** Agent-only start of a discussion or Task Thread; Project owners only. */
@@ -3198,6 +3232,11 @@ export default class AgentTeam extends TypertRemoteService {
     return this.promoteThreadAs(actor, request)
   }
 
+  /** Agent-only rename of one Thread's display title; Project owners and the current Task accountable only. */
+  async renameThreadForAgent(agent: Agent, request: AgentTeamRenameThreadRequest): Promise<AgentTeamRenameThreadResult> {
+    return this.renameThreadAs(this.memberCall(agent, request.workspaceId), request)
+  }
+
   /** Agent-only Task resolution: accept (in_review, never self-executed), close, reopen. */
   async changeTaskForAgent(agent: Agent, request: AgentTeamTaskRequest): Promise<AgentTeamTaskResult> {
     const actor = this.memberCall(agent, request.workspaceId)
@@ -3216,7 +3255,7 @@ export default class AgentTeam extends TypertRemoteService {
 
   taskBoardForAgent(agent: Agent, request: Omit<AgentTeamTaskBoardRequest, 'workspaceId'> & { readonly workspaceId?: WorkspaceId }): AgentTeamTaskBoard {
     const actor = this.memberActor(agent)
-    if (request.workspaceId === undefined) return this.requireLedger().memberTaskBoard(actor, request)
+    if (request.workspaceId === undefined) return this.withThreadTitleInBoard(this.requireLedger().memberTaskBoard(actor, request))
     this.requireAgentWorkspace(actor, request.workspaceId)
     return this.taskBoardAs(actor, { ...request, workspaceId: request.workspaceId })
   }
@@ -3267,7 +3306,7 @@ export default class AgentTeam extends TypertRemoteService {
   inboxForAgent(agent: Agent, request: { readonly workspaceId?: WorkspaceId; readonly limit?: number }): AgentTeamInbox {
     this.scheduleTaskReminderEvaluation()
     const actor = this.memberActor(agent)
-    if (request.workspaceId === undefined) return this.requireLedger().memberInbox(actor, request)
+    if (request.workspaceId === undefined) return this.withThreadTitleInInbox(this.requireLedger().memberInbox(actor, request))
     this.requireAgentWorkspace(actor, request.workspaceId)
     return this.inboxAs(actor, { ...request, workspaceId: request.workspaceId })
   }
@@ -3548,7 +3587,7 @@ export default class AgentTeam extends TypertRemoteService {
     const member = this.memberForAgent(agent)
     if (member === undefined) throw new Error('Agent is not an active Team Member')
     if (!this.requireLedger().participatesIn(member.memberId, request.workspaceId)) throw new Error('Member cannot view another Workspace')
-    const view = this.requireLedger().view({ ...request, includeWorkspaceDirectory: true }, member.memberId)
+    const view = this.withThreadTitleInView(this.requireLedger().view({ ...request, includeWorkspaceDirectory: true }, member.memberId))
     return Object.freeze({ ...view, workspaces: Object.freeze(view.workspaces.map(participation => {
       const title = this.ctx.workspaceRegistry.get(participation.workspaceId)?.title
       return title === undefined ? participation : Object.freeze({ ...participation, title })
@@ -4334,6 +4373,50 @@ export default class AgentTeam extends TypertRemoteService {
     return result.value
   }
 
+  /**
+   * Write one display title outside the ledger. Authorization and Project
+   * activity are checked against the live ledger before the private table
+   * write; the in-memory overlay advances only after durability, so a failed
+   * write leaves every read surface on the old title.
+   */
+  private async renameThreadAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamRenameThreadRequest): Promise<AgentTeamRenameThreadResult> {
+    const context = this.requireLedger().renameThreadContext(actor, request.workspaceId, request)
+    const title = normalizeThreadTitle(request.title)
+    const threadRef = context.thread.threadRef
+    const run = this.titleWriteTail.then(async () => {
+      const store = this.titleStore
+      if (store === undefined) throw new Error('agent-team service is not initialized')
+      const existing = this.threadTitleRecords.get(threadRef)
+      if (existing?.title === title) return this.renameResult(existing)
+      const record: AgentTeamThreadTitleRecord = Object.freeze({
+        threadRef,
+        title,
+        revision: this.titleEpoch + 1,
+        updatedAt: new Date().toISOString(),
+      })
+      await store.put(record)
+      this.threadTitleRecords.set(threadRef, record)
+      this.titleEpoch = record.revision
+      this.emitChanged([
+        { kind: 'workspace', workspaceId: request.workspaceId },
+        { kind: 'project', projectRef: context.projectRef },
+        { kind: 'thread', threadRef },
+      ])
+      return this.renameResult(record)
+    })
+    this.titleWriteTail = run.then(() => undefined, () => undefined)
+    return run
+  }
+
+  private renameResult(record: AgentTeamThreadTitleRecord): AgentTeamRenameThreadResult {
+    return Object.freeze({
+      threadRef: record.threadRef,
+      title: record.title,
+      revision: record.revision,
+      updatedAt: record.updatedAt,
+    })
+  }
+
   private async transferTaskAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamTransferTaskRequest): Promise<AgentTeamTransferTaskResult> {
     const result = await this.requireLedger().transferTask({ ...request, actor })
     this.emitCommittedOutcome(result)
@@ -4346,19 +4429,21 @@ export default class AgentTeam extends TypertRemoteService {
   }
 
   private mainStreamHistoryAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamMainStreamHistoryRequest): AgentTeamMainStreamHistory {
-    return this.requireLedger().mainStreamHistory(actor, request)
+    const history = this.requireLedger().mainStreamHistory(actor, request)
+    const entries = this.withThreadTitleInMainEntries(history.entries)
+    return entries === history.entries ? history : Object.freeze({ ...history, entries })
   }
 
   private taskBoardAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamTaskBoardRequest): AgentTeamTaskBoard {
-    return this.requireLedger().taskBoard(actor, request)
+    return this.withThreadTitleInBoard(this.requireLedger().taskBoard(actor, request))
   }
 
   private inboxAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamInboxRequest): AgentTeamInbox {
-    return this.requireLedger().inbox(actor, request)
+    return this.withThreadTitleInInbox(this.requireLedger().inbox(actor, request))
   }
 
   private threadHistoryAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamThreadHistoryRequest): AgentTeamThreadHistory {
-    return this.withWorkerStates(this.requireLedger().threadHistory(actor, request))
+    return this.withWorkerStates(this.withThreadTitleInThreadHistory(this.requireLedger().threadHistory(actor, request)))
   }
 
   private async changeTaskAs(actor: AgentTeamHumanActor | AgentTeamMemberActor, request: AgentTeamTaskRequest): Promise<AgentTeamLedgerResult<AgentTeamTaskResult>> {
@@ -4372,7 +4457,12 @@ export default class AgentTeam extends TypertRemoteService {
   ): Promise<AgentTeamThreadReadOutcome> {
     const result = await this.requireLedger().readThread({ ...request, actor }, select)
     this.committedValue(result)
-    return result
+    if (result.committed) {
+      const value = this.withThreadTitleInThreadRead(result.value)
+      return value === result.value ? result : { value, committed: true }
+    }
+    const value = this.withThreadTitleInThreadRead(result.value)
+    return value === result.value ? result : { value, committed: false }
   }
 
   private committedValue<T extends { readonly receipt?: AgentTeamOperationReceipt }>(
@@ -4430,7 +4520,9 @@ export default class AgentTeam extends TypertRemoteService {
     select?: (read: AgentTeamMainStreamReadResult) => number,
   ): Promise<AgentTeamMainStreamReadResult> {
     const result = await this.requireLedger().readMainStream({ ...request, actor }, select)
-    return this.committedValue(result)
+    const read = this.committedValue(result)
+    const entries = this.withThreadTitleInMainEntries(read.entries)
+    return entries === read.entries ? read : Object.freeze({ ...read, entries })
   }
 
   /** Read one Message back verbatim, whoever is asking. */
@@ -7971,9 +8063,120 @@ export default class AgentTeam extends TypertRemoteService {
    * The cursor domain of one scope: presence scopes count process-local edge wakes, every other scope compares against the ledger position of the newest shared-projection commit.
    * Keeping them separate stops a presence edge from invalidating a projection subscriber.
    */
+  /** The current display title override for one Thread, if a rename was stored. */
+  private threadTitleOf(threadRef: AgentTeamThreadRef): string | undefined {
+    return this.threadTitleRecords.get(threadRef)?.title
+  }
+
+  private withThreadTitle(thread: AgentTeamThread): AgentTeamThread {
+    const title = this.threadTitleOf(thread.threadRef)
+    if (title === undefined || thread.title === title) return thread
+    return Object.freeze({ ...thread, title })
+  }
+
+  private withThreadTitleInCard(card: AgentTeamMainThreadCard): AgentTeamMainThreadCard {
+    const title = this.threadTitleOf(card.threadRef)
+    if (title === undefined || card.anchor.preview === title) return card
+    return Object.freeze({ ...card, anchor: Object.freeze({ ...card.anchor, preview: title }) })
+  }
+
+  private withThreadTitleInMainEntries(entries: readonly AgentTeamMainTimelineEntry[]): readonly AgentTeamMainTimelineEntry[] {
+    if (this.threadTitleRecords.size === 0) return entries
+    let changed = false
+    const next = entries.map(entry => {
+      if (entry.kind !== 'thread-card') return entry
+      const card = this.withThreadTitleInCard(entry.card)
+      if (card === entry.card) return entry
+      changed = true
+      return Object.freeze({ ...entry, card })
+    })
+    return changed ? Object.freeze(next) : entries
+  }
+
+  private withThreadTitleInInboxItem(item: AgentTeamInboxItem): AgentTeamInboxItem {
+    const title = this.threadTitleOf(item.thread.threadRef)
+    if (title === undefined) return item
+    return Object.freeze({ ...item, thread: this.withThreadTitle(item.thread), previewText: title })
+  }
+
+  private withThreadTitleInInbox(inbox: AgentTeamInbox): AgentTeamInbox {
+    if (this.threadTitleRecords.size === 0) return inbox
+    const items = inbox.items.map(item => this.withThreadTitleInInboxItem(item))
+    const recent = inbox.recent.map(item => this.withThreadTitleInInboxItem(item))
+    if (items.every((item, index) => item === inbox.items[index]) && recent.every((item, index) => item === inbox.recent[index])) return inbox
+    return Object.freeze({ ...inbox, items: Object.freeze(items), recent: Object.freeze(recent) })
+  }
+
+  private withThreadTitleInBoardItem(item: AgentTeamTaskBoardItem): AgentTeamTaskBoardItem {
+    const title = this.threadTitleOf(item.threadRef)
+    if (title === undefined || item.subject === title) return item
+    return Object.freeze({ ...item, subject: title })
+  }
+
+  private withThreadTitleInBoard(board: AgentTeamTaskBoard): AgentTeamTaskBoard {
+    if (this.threadTitleRecords.size === 0) return board
+    const open = board.open.map(item => this.withThreadTitleInBoardItem(item))
+    const finished = board.finished.map(item => this.withThreadTitleInBoardItem(item))
+    if (open.every((item, index) => item === board.open[index]) && finished.every((item, index) => item === board.finished[index])) return board
+    return Object.freeze({ ...board, open: Object.freeze(open), finished: Object.freeze(finished) })
+  }
+
+  private withThreadTitleInTaskCards(taskCards: readonly AgentTeamThreadTaskCard[]): readonly AgentTeamThreadTaskCard[] {
+    let changed = false
+    const next = taskCards.map(entry => {
+      const card = this.withThreadTitleInCard(entry.card)
+      if (card === entry.card) return entry
+      changed = true
+      return Object.freeze({ ...entry, card: card as AgentTeamThreadTaskCard['card'] })
+    })
+    return changed ? Object.freeze(next) : taskCards
+  }
+
+  private withThreadTitleInThreadHistory(history: AgentTeamThreadHistory): AgentTeamThreadHistory {
+    const thread = this.withThreadTitle(history.thread)
+    const taskCards = history.taskCards === undefined ? undefined : this.withThreadTitleInTaskCards(history.taskCards)
+    if (thread === history.thread && taskCards === history.taskCards) return history
+    return Object.freeze({ ...history, thread, ...(taskCards === undefined ? {} : { taskCards }) })
+  }
+
+  private withThreadTitleInThreadRead<T extends { readonly thread: AgentTeamThread }>(read: T): T {
+    const thread = this.withThreadTitle(read.thread)
+    return thread === read.thread ? read : Object.freeze({ ...read, thread })
+  }
+
+  private withThreadTitleInResolvedThreadRefs(result: AgentTeamResolveThreadRefsResult): AgentTeamResolveThreadRefsResult {
+    if (this.threadTitleRecords.size === 0) return result
+    let changed = false
+    const resolved = result.resolved.map((item: AgentTeamResolvedThreadRef) => {
+      const title = this.threadTitleOf(item.threadRef)
+      if (title === undefined || item.title === title) return item
+      changed = true
+      return Object.freeze({ ...item, title })
+    })
+    return changed ? Object.freeze({ resolved: Object.freeze(resolved) }) : result
+  }
+
+  private withThreadTitleInView(view: AgentTeamView): AgentTeamView {
+    if (this.threadTitleRecords.size === 0) return view
+    let changed = false
+    const threads = view.threads.map(thread => {
+      const next = this.withThreadTitle(thread)
+      if (next !== thread) changed = true
+      return next
+    })
+    const items = view.items.map(item => {
+      const thread = this.withThreadTitle(item.thread)
+      if (thread === item.thread) return item
+      changed = true
+      return Object.freeze({ ...item, thread })
+    })
+    if (!changed) return view
+    return Object.freeze({ ...view, threads: Object.freeze(threads), items: Object.freeze(items) })
+  }
+
   private changeVersionOf(scope: AgentTeamChangeScope | undefined): number {
     if (scope?.kind === 'presence') return this.presenceEpoch
-    return this.ledger?.projectionSequence() ?? 0
+    return (this.ledger?.projectionSequence() ?? 0) + this.titleEpoch
   }
 
   private validateChangeScope(scope: AgentTeamChangeScope | undefined): AgentTeamChangeScope | undefined {

@@ -49,6 +49,7 @@ interface TeamProjectPageProps {
   readonly threadObservations: TeamConversationProps['threadObservations']
   readonly reply: TeamConversationProps['reply']
   readonly promoteThread: TeamConversationProps['promoteThread']
+  readonly renameThread: TeamConversationProps['renameThread']
   readonly changeAttention: TeamConversationProps['changeAttention']
   readonly selectThread: TeamConversationProps['selectThread']
   readonly selectDiscussion: TeamConversationProps['selectDiscussion']
@@ -65,7 +66,7 @@ interface TeamProjectPageProps {
   readonly t: TeamConversationProps['t']
 }
 
-export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvatarUrl, loadProjects, loadTaskBoard, loadSubscriptions, loadSubscriptionLogs, pauseSubscription, resumeSubscription, deleteSubscription, subscribeChanges, loadMembers, loadInbox, drafts, putAttachment, getAttachment, openAttachment, loadAttachmentApplications, postMainMessage, startThread, readMainStream, mainStreamHistory, readThread, loadThreadHistory, threadObservations, reply, promoteThread, changeAttention, selectThread, selectDiscussion, closeDiscussion, selectProject, discussionRef, discussionAnchor, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, openMemberSession, t }: TeamProjectPageProps) {
+export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvatarUrl, loadProjects, loadTaskBoard, loadSubscriptions, loadSubscriptionLogs, pauseSubscription, resumeSubscription, deleteSubscription, subscribeChanges, loadMembers, loadInbox, drafts, putAttachment, getAttachment, openAttachment, loadAttachmentApplications, postMainMessage, startThread, readMainStream, mainStreamHistory, readThread, loadThreadHistory, threadObservations, reply, promoteThread, renameThread, changeAttention, selectThread, selectDiscussion, closeDiscussion, selectProject, discussionRef, discussionAnchor, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, openMemberSession, t }: TeamProjectPageProps) {
   const [tab, setTab] = useState<'main' | 'discussions' | 'board' | 'subscriptions'>('main')
   const {
     view, members, unreadByThread, loadError, loading, refresh, handlePanelRead,
@@ -246,6 +247,9 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
     </div>
 
     {tab === 'discussions' && <TeamDiscussionsTab
+      workspaceId={workspaceId}
+      renameThread={renameThread}
+      onRenamed={() => refreshDiscussions(true)}
       discussions={discussions}
       loading={discussionsLoading}
       error={discussionsError}
@@ -358,6 +362,7 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
       threadObservations={threadObservations}
       reply={reply}
       promoteThread={promoteThread}
+      renameThread={renameThread}
       changeAttention={changeAttention}
       subscribeChanges={subscribeChanges}
       selectThread={selectThread}

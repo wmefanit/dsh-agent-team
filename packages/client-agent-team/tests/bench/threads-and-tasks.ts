@@ -113,6 +113,7 @@ export function createThreadsAndTasksDouble(deps: {
   getMainEntries: () => MainStreamSeedEntry[]
   setMainEntries: (next: MainStreamSeedEntry[]) => void
   clearInboxForThread: (threadRef: string | undefined) => void
+  updateInboxThreadTitle: (threadRef: string, title: string) => void
   wakeAll: () => void
 }) {
   let viewItems = [...deps.initialViewItems]
@@ -199,6 +200,37 @@ export function createThreadsAndTasksDouble(deps: {
         : entry))
     deps.wakeAll()
     return { ok: true as const, value: { kind: 'committed' as const, receipt: {}, activity, task, thread } }
+  })
+
+  let renameThreadFailure: string | undefined
+  const seedRenameThreadFailure = (message?: string): void => { renameThreadFailure = message }
+  let titleRevision = 0
+  const renameThread = vi.fn(async (request: { requestId: string; workspaceId: string; threadRef?: string; taskRef?: string; title: string; baseRevision?: number }) => {
+    void request.requestId
+    void request.workspaceId
+    void request.baseRevision
+    const normalized = request.title.trim()
+    if (normalized.length === 0) return { ok: false as const, error: { message: 'Thread title cannot be empty' } }
+    if (normalized.length > 200) return { ok: false as const, error: { message: 'Thread title must be at most 200 characters' } }
+    if (renameThreadFailure !== undefined) return { ok: false as const, error: { message: renameThreadFailure } }
+    const target = viewItems.find(item =>
+      (request.threadRef !== undefined && (item.thread as { threadRef: string }).threadRef === request.threadRef)
+      || (request.taskRef !== undefined && (item.task as { taskRef?: string } | undefined)?.taskRef === request.taskRef))
+    if (target === undefined) return { ok: false as const, error: { message: 'thread missing' } }
+    const threadRef = (target.thread as { threadRef: string }).threadRef
+    viewItems = viewItems.map(item => {
+      const thread = item.thread as { threadRef: string; title?: string }
+      return thread.threadRef === threadRef ? { ...item, thread: { ...thread, title: normalized } } : item
+    })
+    deps.setMainEntries(deps.getMainEntries().map(entry => {
+      if (entry.kind !== 'thread-card') return entry
+      const card = entry.card as { threadRef: string; anchor: { preview: string } }
+      return card.threadRef === threadRef ? { ...entry, card: { ...card, anchor: { ...card.anchor, preview: normalized } } } : entry
+    }))
+    deps.updateInboxThreadTitle(threadRef, normalized)
+    titleRevision += 1
+    deps.wakeAll()
+    return { ok: true as const, value: { threadRef, title: normalized, revision: titleRevision, updatedAt: '2026-10-20T10:00:00.000Z' } }
   })
 
   const threadFollowers = [...(deps.seedFollowers ?? ['member:human'])]
@@ -346,8 +378,8 @@ export function createThreadsAndTasksDouble(deps: {
   const resolveThreadRefs = vi.fn(async (request: { workspaceId: string; threadRefs: readonly string[] }) => {
     interface Resolved { threadRef: string; projectRef: string; title: string; taskRef?: string; taskNumber?: number }
     const known = new Map<string, Resolved>(viewItems.map(item => {
-      const thread = item.thread as { threadRef: string }
-      return [thread.threadRef, { threadRef: thread.threadRef, projectRef: 'project:engineering', title: '已加载的讨论' }]
+      const thread = item.thread as { threadRef: string; title?: string }
+      return [thread.threadRef, { threadRef: thread.threadRef, projectRef: 'project:engineering', title: thread.title ?? '已加载的讨论' }]
     }))
     known.set('thread:c0a1b2c3', { threadRef: 'thread:c0a1b2c3', projectRef: 'project:delivery', title: '另一个项目的讨论' })
     known.set('thread:d0e1f2a3', { threadRef: 'thread:d0e1f2a3', projectRef: 'project:delivery', title: '另一个项目的 Task', taskRef: 'task:s1b11000', taskNumber: 4 })
@@ -377,7 +409,7 @@ export function createThreadsAndTasksDouble(deps: {
     for (const item of viewItems) {
       const task = item.task as { taskRef: string; status: string } | undefined
       if (task === undefined) continue
-      const thread = item.thread as { threadRef: string }
+      const thread = item.thread as { threadRef: string; title?: string }
       const message = item.message as { body: string; sequence: number }
       byTask.set(task.taskRef, {
         workspaceId: 'w1',
@@ -386,7 +418,7 @@ export function createThreadsAndTasksDouble(deps: {
         task,
         taskNumber: item.taskNumber ?? 1,
         threadRef: thread.threadRef,
-        subject: message.body.split('\n')[0]!.slice(0, 120),
+        subject: thread.title ?? message.body.split('\n')[0]!.slice(0, 120),
         liveClaimOwners: item.liveClaimOwners,
         accountableOwner: { memberId: 'member:human', name: 'human' },
         lastActivitySequence: message.sequence,
@@ -433,6 +465,8 @@ export function createThreadsAndTasksDouble(deps: {
     startThread,
     reply,
     promoteThread,
+    renameThread,
+    seedRenameThreadFailure,
     changeAttention,
     failAttention,
     transferTask,

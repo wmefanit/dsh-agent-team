@@ -327,6 +327,26 @@ export type AgentTeamPromoteThreadResult =
   | AgentTeamUnreadRequired
   | AgentTeamStaleRevision
 
+/** Human or Agent intent to set a Thread's display title without rewriting its anchor Message or ledger. */
+export interface AgentTeamRenameThreadRequest {
+  readonly requestId: AgentTeamRequestId
+  readonly workspaceId: WorkspaceId
+  /** Address one Thread by its own ref or by its Task's ref; at least one is required. */
+  readonly threadRef?: AgentTeamThreadRef
+  readonly taskRef?: AgentTeamTaskRef
+  readonly title: string
+  /** Optional caller revision for symmetry with other writes; a rename does not move the Thread revision. */
+  readonly baseRevision?: number
+}
+
+export interface AgentTeamRenameThreadResult {
+  readonly threadRef: AgentTeamThreadRef
+  readonly title: string
+  /** Global title epoch: every successful rename advances it, and later ledger commits stay monotonic above it. */
+  readonly revision: number
+  readonly updatedAt: string
+}
+
 /** Human intent to permanently remove one Agent Member. */
 export interface AgentTeamRemoveMemberRequest {
   readonly requestId: AgentTeamRequestId

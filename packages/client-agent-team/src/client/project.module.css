@@ -306,6 +306,10 @@
   white-space: nowrap;
 }
 
+.panelTitleEdit {
+  flex: none;
+}
+
 .panelBody {
   flex: 1;
   min-height: 0;
@@ -347,6 +351,11 @@
     position: relative;
     width: auto;
   }
+
+  /* Narrow widths cannot fit the title beside the action row: give the title a
+     full line so a long custom name stays readable and truncates cleanly. */
+  .panelHead { flex-wrap: wrap; row-gap: 6px; }
+  .panelTitle { flex: 1 1 100%; }
 
   .panelHandle { display: none; }
 }

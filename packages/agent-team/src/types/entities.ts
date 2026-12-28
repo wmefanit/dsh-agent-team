@@ -334,6 +334,12 @@ export interface AgentTeamThread {
   readonly taskRef?: AgentTeamTaskRef
   /** Last public Message, Claim, or Task-resolution sequence. */
   readonly revision: number
+  /**
+   * Host-side display title overriding the anchor Message's opening line. It is
+   * read-side overlay metadata, never stored in the ledger operation or its
+   * `threadSchema`, so a rename leaves the anchor body and Task number intact.
+   */
+  readonly title?: string
 }
 
 /** A Member's current attention period for one Thread. Absence means not following. Read state is compact: all follower-visible facts from `startSequence` through `readThroughSequence` are acknowledged, except sparse direct markers kept separately. */

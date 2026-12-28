@@ -12,7 +12,7 @@ import type {
   AgentTeamView,
 } from '@contexera/dsh-agent-team/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
-import { Button, IconChevronLeftOutlineRegular, Pill, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, IconChevronLeftOutlineRegular, IconEditOutlineRegular, Pill, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { TeamConversationProps } from './slots.ts'
 import type { TeamDraftStore } from './drafts.ts'
 import { TeamComposer } from './TeamComposer.tsx'
@@ -29,6 +29,7 @@ import type { TeamAvatarHuman } from './TeamAvatarStack.tsx'
 import { daySeparatorLabel, localDateKey } from './team-separators.ts'
 import { useTaskTransfer, useThreadFollow } from './thread-actions.ts'
 import { TeamFollowerControl } from './TeamFollowerControl.tsx'
+import { TeamThreadTitleDialog, useThreadTitleRename } from './TeamThreadTitleDialog.tsx'
 import { mintRequestId } from './requests.ts'
 import { useTeamThreadController } from './thread-controller.ts'
 import { cachedResolvedMessageRef, useResolvedMessageRefVersion } from './refs.ts'
@@ -63,6 +64,7 @@ interface TeamThreadPageProps {
   readonly transferTask: TeamConversationProps['transferTask']
   readonly changeTask: TeamConversationProps['changeTask']
   readonly promoteThread: TeamConversationProps['promoteThread']
+  readonly renameThread: TeamConversationProps['renameThread']
   readonly putAttachment: TeamConversationProps['putAttachment']
   readonly selectProject: TeamConversationProps['selectProject']
   readonly selectThread: TeamConversationProps['selectThread']
@@ -82,7 +84,7 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
   const {
     workspaceId, humanName, humanAvatarUrl, projectRef, taskRef, threadRef, taskNumber, backToWorkspace, selectProject, selectThread, selectDiscussion, resolveTaskRefs, resolveThreadRefs, openMemberSession, putAttachment,
     loadProjects, readThread, loadThreadHistory, threadObservations,
-    subscribeChanges, loadMembers, drafts, getAttachment, openAttachment, loadAttachmentApplications, reply, changeAttention, transferTask, changeTask, promoteThread, resolveMessageRefs, t,
+    subscribeChanges, loadMembers, drafts, getAttachment, openAttachment, loadAttachmentApplications, reply, changeAttention, transferTask, changeTask, promoteThread, renameThread, resolveMessageRefs, t,
   } = props
   const threadRequest = { threadRef, ...(taskRef === undefined ? {} : { taskRef }) }
   const [projectView, setProjectView] = useState<AgentTeamView>()
@@ -196,7 +198,8 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
   }, [workspaceId, taskRef, threadRef])
 
   const resolvedTaskNumber = taskNumber ?? projectView?.taskNumbers.find(entry => entry.taskRef === task?.taskRef)?.taskNumber
-  const taskTitle = activeProjection === undefined ? undefined : plainGist(activeProjection.anchor.body)
+  const taskTitle = activeProjection === undefined ? undefined : activeProjection.thread.title ?? plainGist(activeProjection.anchor.body)
+  const titleRename = useThreadTitleRename(renameThread, refreshPassiveFacts)
   const taskClaims = activeProjection?.claims ?? []
   const effectiveProjectRef = task?.projectRef ?? projectRef
   const projectMemberIds = useMemo(() => new Set(projectView?.members.filter(item => item.projectRef === effectiveProjectRef).map(item => item.memberId) ?? []), [projectView, effectiveProjectRef])
@@ -512,7 +515,14 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
               humanMemberId={projectView?.humanMemberId}
               t={t} />}
           </div>
-          {taskTitle !== undefined && taskTitle !== '' && <p className={threadCss.taskTitle} title={taskTitle}>{taskTitle}</p>}
+          {taskTitle !== undefined && taskTitle !== '' && <div className={threadCss.taskTitleRow}>
+            <p className={threadCss.taskTitle} title={taskTitle}>{taskTitle}</p>
+            {thread !== undefined && <Tooltip label={t('editThreadTitle')} side="bottom" delayMs={500} portal maxWidth={260}>
+              <Button size="sm" variant="outline" className={threadCss.titleEdit} icon={<IconEditOutlineRegular size={14} />}
+                aria-haspopup="dialog" aria-label={t('editThreadTitleFor', { title: taskTitle })}
+                onClick={() => { titleRename.open({ workspaceId, threadRef, ...(taskRef === undefined ? {} : { taskRef }), title: taskTitle }) }} />
+            </Tooltip>}
+          </div>}
           {thread !== undefined && <div className={threadCss.followerSeat}>
             <TeamFollowerControl
               followers={[...followerIds]}
@@ -609,6 +619,14 @@ export function TeamThreadPage(props: TeamThreadPageProps) {
         memberName={memberName}
         onClose={() => { setConfirmingAccept(false) }}
         onConfirm={() => { void mutateTask('accept') }}
+        t={t}
+      />}
+      {titleRename.target !== undefined && <TeamThreadTitleDialog
+        target={titleRename.target}
+        pending={titleRename.pending}
+        error={titleRename.error}
+        onClose={titleRename.close}
+        onSave={title => { void titleRename.save(title) }}
         t={t}
       />}
     </div>

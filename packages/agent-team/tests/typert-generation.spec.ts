@@ -54,6 +54,7 @@ const EXPECTED_REMOTE_METHODS = [
   'recycleMember',
   'removeHumanAvatar',
   'removeProjectOwner',
+  'renameThread',
   'replaySubscriptionDelivery',
   'reply',
   'resetSubscriptionWebhook',

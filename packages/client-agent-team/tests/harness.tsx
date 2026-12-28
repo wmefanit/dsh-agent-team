@@ -132,6 +132,7 @@ export async function createClientBench(options?: ClientTestBenchOptions) {
       getMainEntries: inboxAndStream.getMainEntries,
       setMainEntries: inboxAndStream.setMainEntries,
       clearInboxForThread: inboxAndStream.clearInboxForThread,
+      updateInboxThreadTitle: inboxAndStream.updateInboxThreadTitle,
       wakeAll: inboxAndStream.wakeAll,
     })
     const settingsAndSubscriptions = createSettingsAndSubscriptionsDouble(options)
@@ -188,6 +189,7 @@ export async function createClientBench(options?: ClientTestBenchOptions) {
         reply: threadsAndTasks.reply,
         changeTask: threadsAndTasks.changeTask,
         promoteThread: threadsAndTasks.promoteThread,
+        renameThread: threadsAndTasks.renameThread,
         changeAttention: threadsAndTasks.changeAttention,
         transferTask: threadsAndTasks.transferTask,
         resolveTaskRefs: threadsAndTasks.resolveTaskRefs,

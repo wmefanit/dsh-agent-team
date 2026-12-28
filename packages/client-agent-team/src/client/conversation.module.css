@@ -5,6 +5,9 @@
      Thread, Project and Inbox all render Message faces under it. */
   --team-identity-seat: 34px;
   display: grid;
+  /* A single constrained column: without it the implicit auto track grows to the
+     widest child's max-content on narrow viewports, pushing the panel off-screen. */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr) auto;
   height: 100%;
   min-height: 0;

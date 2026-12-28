@@ -9739,6 +9739,28 @@ export class AgentTeamLedger {
     return projection.projectRefByThread.get(threadRef)
   }
 
+  /**
+   * Resolve one Thread for a display-title rename and check the caller's
+   * standing. A Human always may; an Agent Member must be enabled, participate
+   * in the Project's Workspace, and be either a Project owner or the current
+   * Task accountable. Taskless discussions therefore stay Human/owner-only.
+   */
+  renameThreadContext(
+    actor: AgentTeamHumanActor | AgentTeamMemberActor,
+    workspaceId: WorkspaceId,
+    request: { threadRef?: AgentTeamThreadRef | undefined; taskRef?: AgentTeamTaskRef | undefined },
+  ): { readonly task?: AgentTeamTask; readonly thread: AgentTeamThread; readonly projectRef: AgentTeamProjectRef } {
+    const context = this.threadContextForActor(actor, workspaceId, request, 'write')
+    if (actor.kind === 'member') {
+      const allowed = this.isProjectOwnerFrom(this.state, context.projectRef, actor.memberId)
+        || (context.task !== undefined && context.task.accountable === actor.memberId)
+      if (!allowed) {
+        throw new Error(`Agent Member '${actor.handle}' cannot rename this Thread: only a Project owner or the Task accountable may rename it (thread_rename_forbidden)`)
+      }
+    }
+    return context
+  }
+
   private threadContextForActor(
     actor: AgentTeamHumanActor | AgentTeamMemberActor,
     workspaceId: WorkspaceId,
