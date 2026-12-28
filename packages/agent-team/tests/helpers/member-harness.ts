@@ -215,6 +215,8 @@ export interface RealHarnessOptions {
   readonly wakeRecycle?: Partial<{ enabled: boolean; idleMs: number; minContextTokens: number; maxEvents: number }>
   /** Override the missing-report reminder switch for tests. */
   readonly missingReportNudge?: Partial<{ enabled: boolean }>
+  /** Override the idle window that auto-archives ephemeral Members. */
+  readonly ephemeralMember?: Partial<{ idleMs: number }>
 }
 
 export async function realHarness(
@@ -476,9 +478,10 @@ export async function realHarness(
     ctx.provide('workspaceController', workspaceController)
     // A spec that replays a ledger an older build wrote seeds the domain here, before Team boots over it.
     if (seed !== undefined) await seed(ctx, workspaceId)
-    teamFiber = await ctx.plugin(AgentTeam, options?.wakeRecycle === undefined && options?.missingReportNudge === undefined ? undefined : {
+    teamFiber = await ctx.plugin(AgentTeam, options?.wakeRecycle === undefined && options?.missingReportNudge === undefined && options?.ephemeralMember === undefined ? undefined : {
       ...options?.wakeRecycle === undefined ? {} : { wakeRecycle: { ...options.wakeRecycle } },
       ...options?.missingReportNudge === undefined ? {} : { missingReportNudge: { ...options.missingReportNudge } },
+      ...options?.ephemeralMember === undefined ? {} : { ephemeralMember: { ...options.ephemeralMember } },
     })
     return { ctx, workspaceId, root, checkout, workspaces, workspaceStatus, workspaceController, teamFiber, archived, archiveFailures, presets: ctx.agentPresets as TestablePresets, pressureState, jobsState, human: new TestHuman(ctx, workspaceId), close }
   } catch (initError) {

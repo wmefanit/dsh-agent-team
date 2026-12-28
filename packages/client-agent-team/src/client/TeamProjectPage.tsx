@@ -40,6 +40,7 @@ interface TeamProjectPageProps {
   readonly putAttachment: TeamConversationProps['putAttachment']
   readonly postMainMessage: TeamConversationProps['postMainMessage']
   readonly startThread: TeamConversationProps['startThread']
+  readonly createEphemeralMember: TeamConversationProps['createEphemeralMember']
   readonly readMainStream: TeamConversationProps['readMainStream']
   readonly mainStreamHistory: TeamConversationProps['mainStreamHistory']
   readonly readThread: TeamConversationProps['readThread']
@@ -63,7 +64,7 @@ interface TeamProjectPageProps {
   readonly t: TeamConversationProps['t']
 }
 
-export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvatarUrl, loadProjects, loadTaskBoard, loadSubscriptions, loadSubscriptionLogs, pauseSubscription, resumeSubscription, deleteSubscription, subscribeChanges, loadMembers, loadInbox, drafts, putAttachment, getAttachment, openAttachment, loadAttachmentApplications, postMainMessage, startThread, readMainStream, mainStreamHistory, readThread, loadThreadHistory, threadObservations, reply, promoteThread, changeAttention, selectThread, selectDiscussion, closeDiscussion, selectProject, discussionRef, discussionAnchor, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, openMemberSession, t }: TeamProjectPageProps) {
+export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvatarUrl, loadProjects, loadTaskBoard, loadSubscriptions, loadSubscriptionLogs, pauseSubscription, resumeSubscription, deleteSubscription, subscribeChanges, loadMembers, loadInbox, drafts, putAttachment, getAttachment, openAttachment, loadAttachmentApplications, postMainMessage, startThread, createEphemeralMember, readMainStream, mainStreamHistory, readThread, loadThreadHistory, threadObservations, reply, promoteThread, changeAttention, selectThread, selectDiscussion, closeDiscussion, selectProject, discussionRef, discussionAnchor, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, openMemberSession, t }: TeamProjectPageProps) {
   const [tab, setTab] = useState<'main' | 'board' | 'subscriptions'>('main')
   const {
     view, members, unreadByThread, loadError, loading, refresh, handlePanelRead,
@@ -284,6 +285,7 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
         startThread={startThread}
         changeAttention={changeAttention}
         onFollowersChanged={() => refresh()}
+        onMembersChanged={() => refresh()}
         putAttachment={putAttachment}
         getAttachment={getAttachment}
         {...(openAttachment === undefined ? {} : { openAttachment })}
@@ -331,9 +333,11 @@ export function TeamProjectPage({ workspaceId, projectRef, humanName, humanAvata
       loadThreadHistory={loadThreadHistory}
       threadObservations={threadObservations}
       reply={reply}
+      createEphemeralMember={createEphemeralMember}
       promoteThread={promoteThread}
       changeAttention={changeAttention}
       subscribeChanges={subscribeChanges}
+      onMembersChanged={() => refresh()}
       selectThread={selectThread}
       selectDiscussion={selectDiscussion}
       selectProject={selectProject}

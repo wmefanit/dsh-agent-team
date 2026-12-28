@@ -253,7 +253,10 @@ describe('Agent Team shipping contract', () => {
     // volatile node, so a write lands without a remount and the settings
     // service can derive it at all.
     const rowFields = TEAM_HOST_ROW_SETTINGS_SCHEMA.dict ?? {}
-    expect(Object.keys(rowFields).sort()).toEqual(['avatarRef', 'extraToolGrants', 'memberCompaction', 'name', 'sidebarOrder', 'wakeRecycle', 'webhook', 'worker'])
+    expect(Object.keys(rowFields).sort()).toEqual(['avatarRef', 'defaultHireModel', 'delegatedStaffing', 'ephemeralMember', 'extraToolGrants', 'memberCompaction', 'missingReportNudge', 'name', 'sidebarOrder', 'wakeRecycle', 'webhook', 'worker'])
+    expect(rowFields.ephemeralMember?.meta.volatile).toBe(true)
+    expect(Object.keys(rowFields.ephemeralMember?.dict ?? {}).sort()).toEqual(['idleMs'])
+    expect(rowFields.ephemeralMember?.dict?.idleMs?.meta.default).toBe(24 * 60 * 60 * 1000)
     expect(rowFields.wakeRecycle?.meta.volatile).toBe(true)
     expect(Object.keys(rowFields.wakeRecycle?.dict ?? {}).sort()).toEqual(['enabled', 'idleMs', 'maxEvents', 'minContextTokens'])
     expect(Object.values(rowFields.wakeRecycle?.dict ?? {}).every(child => child.meta.default !== undefined)).toBe(true)
@@ -398,7 +401,7 @@ describe('Agent Team shipping contract', () => {
     // narrowing that reaches the model, because the visible list is read from
     // the registering scope's schemas.
     expect([...teamTools().keys()].sort()).toEqual([
-      'team_inbox', 'team_attention', 'team_thread', 'team_dm', 'team_message', 'team_task', 'team_view', 'team_subscription', 'team_reminder', 'team_worker', 'team_switch_workspace',
+      'team_inbox', 'team_attention', 'team_thread', 'team_dm', 'team_message', 'team_task', 'team_view', 'team_subscription', 'team_reminder', 'team_worker', 'team_switch_workspace', 'team_staffing',
       'team_overview', 'team_models',
       'member_create', 'project_create', 'project_owner', 'project_update',
       'member_update', 'member_state', 'member_workspace',

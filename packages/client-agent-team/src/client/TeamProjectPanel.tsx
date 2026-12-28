@@ -2,6 +2,7 @@ import { Fragment, useCallback, useMemo, useRef, useState, type ReactNode } from
 import type {
   AgentTeamProjectRef,
   AgentTeamClientMemberStatus,
+  AgentTeamEphemeralDispatchSpec,
   AgentTeamMemberId,
   AgentTeamMessageRef,
   AgentTeamTaskRef,
@@ -16,6 +17,7 @@ import type { TeamConversationProps } from './slots.ts'
 import type { TeamDiscussionAnchor } from './navigation.ts'
 import type { TeamDraftStore } from './drafts.ts'
 import { TeamComposer } from './TeamComposer.tsx'
+import { EphemeralDispatchDialog } from './EphemeralDispatchDialog.tsx'
 import { TeamPanelHandle } from './TeamPanelHandle.tsx'
 import { TeamMessage } from './TeamMessage.tsx'
 import { TeamThreadCard } from './TeamThreadCard.tsx'
@@ -58,6 +60,7 @@ interface TeamProjectPanelProps {
   readonly loadThreadHistory: TeamConversationProps['loadThreadHistory']
   readonly threadObservations: TeamConversationProps['threadObservations']
   readonly reply: TeamConversationProps['reply']
+  readonly createEphemeralMember: TeamConversationProps['createEphemeralMember']
   readonly promoteThread: TeamConversationProps['promoteThread']
   readonly changeAttention: TeamConversationProps['changeAttention']
   readonly subscribeChanges: TeamConversationProps['subscribeChanges']
@@ -74,6 +77,7 @@ interface TeamProjectPanelProps {
   readonly taskNumberOf: (taskRef: AgentTeamTaskRef) => number | undefined
   /** A durable read committed: the feed's unread badge clears without waiting for the Inbox. */
   readonly onRead: (threadRef: AgentTeamThreadRef) => void
+  readonly onMembersChanged?: (() => void | Promise<unknown>) | undefined
   /** This Thread is a Task now — the Project closes the panel and walks the reader into it. */
   readonly onPromoted: (taskRef: AgentTeamTaskRef) => void
   readonly onClose: () => void
@@ -84,8 +88,9 @@ const factSender = (fact: AgentTeamThreadFact): AgentTeamMemberId | undefined =>
 const factOccurredAt = (fact: AgentTeamThreadFact): string | undefined => fact.kind === 'message' ? fact.message.occurredAt : undefined
 
 /** A taskless Thread's whole face beside its feed. Claims and acceptance stay on the Thread page. */
-export function TeamProjectPanel({ surface, workspaceId, projectRef, threadRef, anchor, projectName, humanName, humanAvatarUrl, humanMemberId, members, projectMemberIds, projectOwnerIds, drafts, getAttachment, openAttachment, loadAttachmentApplications, putAttachment, readThread, loadThreadHistory, threadObservations, reply, promoteThread, changeAttention, subscribeChanges, selectThread, selectDiscussion, selectProject, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, openMemberSession, projectNameOf, memberOf, taskNumberOf, onRead, onPromoted, onClose, t }: TeamProjectPanelProps) {
+export function TeamProjectPanel({ surface, workspaceId, projectRef, threadRef, anchor, projectName, humanName, humanAvatarUrl, humanMemberId, members, projectMemberIds, projectOwnerIds, drafts, getAttachment, openAttachment, loadAttachmentApplications, putAttachment, readThread, loadThreadHistory, threadObservations, reply, createEphemeralMember, promoteThread, changeAttention, subscribeChanges, selectThread, selectDiscussion, selectProject, resolveTaskRefs, resolveThreadRefs, resolveMessageRefs, openMemberSession, projectNameOf, memberOf, taskNumberOf, onRead, onMembersChanged, onPromoted, onClose, t }: TeamProjectPanelProps) {
   const [openCard, setOpenCard] = useState<AgentTeamMessageRef>()
+  const [ephemeralOpen, setEphemeralOpen] = useState(false)
   const rootRef = useRef<HTMLElement | null>(null)
 
   const memberName = (memberId: AgentTeamMemberId): string => {
@@ -116,6 +121,19 @@ export function TeamProjectPanel({ surface, workspaceId, projectRef, threadRef, 
     readCurrent, loadOlder, retryAutoRead, invalidateFollowerReads, onTimelineScroll, setReplyTarget, setPendingFiles, sendReply, commit,
   } = controller
   const followerIds = followerObservation.ids
+  const composerMembers = useMemo(
+    () => members.filter(status => status.ephemeral === undefined || (status.ephemeral.threadRef === threadRef && status.ephemeral.archivedAt === undefined)),
+    [members, threadRef],
+  )
+  const dispatchEphemeral = async (spec: AgentTeamEphemeralDispatchSpec): Promise<void> => {
+    const result = await createEphemeralMember({ requestId: mintRequestId(), workspaceId, threadRef, ...spec })
+    if (!result.ok) throw new Error(result.error.message)
+    const handle = result.value.status.member.handle.replace(/^@/, '')
+    const current = drafts.getSnapshot(draftKey).draft
+    const separator = current === '' || /\s$/u.test(current) ? '' : ' '
+    drafts.writeDraft(draftKey, `${current}${separator}@${handle} `)
+    await onMembersChanged?.()
+  }
 
   const mentionHandlesMap = useMemo(() => new Map(members.map(status => [status.member.memberId, status.member.handle.replace(/^@/, '')])), [members])
 
@@ -334,7 +352,7 @@ export function TeamProjectPanel({ surface, workspaceId, projectRef, threadRef, 
     </section>
     {projection !== undefined && thread !== undefined && <TeamComposer
       key={draftKey}
-      members={members}
+      members={composerMembers}
       followerMemberIds={followerIds}
       projectMemberIds={projectMemberIds}
       ownerMemberIds={projectOwnerIds}
@@ -343,6 +361,7 @@ export function TeamProjectPanel({ surface, workspaceId, projectRef, threadRef, 
       pending={pending}
       {...(error === undefined ? {} : { error })}
       onSubmit={() => { void sendReply() }}
+      onEphemeralClick={() => { setEphemeralOpen(true) }}
       placeholder={t('replyPlaceholder')}
       pendingFiles={pendingFiles}
       onFilesChange={setPendingFiles}
@@ -352,5 +371,6 @@ export function TeamProjectPanel({ surface, workspaceId, projectRef, threadRef, 
       })}
       t={t}
     />}
+    <EphemeralDispatchDialog open={ephemeralOpen} onClose={() => { setEphemeralOpen(false) }} members={composerMembers} onSubmit={dispatchEphemeral} t={t} />
   </aside>
 }

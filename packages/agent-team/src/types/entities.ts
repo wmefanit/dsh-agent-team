@@ -103,6 +103,18 @@ export interface AgentTeamCapabilityWarning {
   readonly knownNames: readonly string[]
 }
 
+/** Public scope of one ephemeral (one-shot) Member: the single Thread it works in and its idle window. */
+export interface AgentTeamEphemeralMember {
+  readonly threadRef: AgentTeamThreadRef
+  readonly projectRef: AgentTeamProjectRef
+  readonly sourceMemberId?: AgentTeamMemberId
+  readonly templateId?: string
+  readonly baseHandle: string
+  readonly createdAt: string
+  readonly lastActiveAt: string
+  readonly archivedAt?: string
+}
+
 /** Host projection combining durable intent with process-local availability. The optional diagnostic is structured: `class` routes which action helps, `detail` is the human-readable reason, and a refused session carries its artifact location. */
 export interface AgentTeamAgentMemberStatus {
   readonly member: AgentTeamAgentMember
@@ -113,6 +125,8 @@ export interface AgentTeamAgentMemberStatus {
   readonly capabilityWarnings?: readonly AgentTeamCapabilityWarning[] | undefined
   /** Whether the live runtime reflects this Member's stored capabilities. Profile extra-tool grants are outside this comparison. */
   readonly capabilityState: 'applied' | 'pending'
+  /** Present only for an ephemeral Member: its one Thread and idle state. */
+  readonly ephemeral?: AgentTeamEphemeralMember | undefined
 }
 
 /** Which action actually helps an unavailable or erroring Member; the diagnostic's policy axis. */
@@ -152,6 +166,10 @@ export interface AgentTeamClientMemberStatus extends Omit<AgentTeamAgentMemberSt
 /** Human roster: omit Workspace to select from the global Member catalog. */
 export interface AgentTeamMembersRequest {
   readonly workspaceId?: WorkspaceId
+  /** Restrict ephemeral Members to the ones dispatched into this Thread; ordinary Members are untouched. */
+  readonly threadRef?: AgentTeamThreadRef | undefined
+  /** Include archived ephemeral Members (the roster's collapsed archive list); default hides them. */
+  readonly includeArchivedEphemeral?: boolean | undefined
 }
 
 /** Look up navigation facts for branded Task refs found in message bodies. */

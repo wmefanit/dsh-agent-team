@@ -11,6 +11,7 @@ import type {
   AgentTeamProjectRef,
   AgentTeamRequestId,
   AgentTeamThreadAttentionKey,
+  AgentTeamThreadRef,
 } from "./entities.ts"
 import type { AgentTeamOperationReceipt } from "./operation-receipt.ts"
 
@@ -44,6 +45,30 @@ export interface AgentTeamAddMemberRequest {
   readonly capabilities?: AgentTeamMemberCapabilities
   /** Existing Projects in this Workspace; may be empty — the Member joins Projects later and stays reachable through its DM view. */
   readonly projectRefs: readonly AgentTeamProjectRef[]
+}
+
+/** How one ephemeral Member is derived: from an existing Member or from a built-in template. */
+export interface AgentTeamEphemeralDispatchSpec {
+  /** Existing enabled, non-ephemeral Member to derive from; wins when both are given. */
+  readonly sourceMemberId?: AgentTeamMemberId | undefined
+  /** Built-in template id when no source Member is named. */
+  readonly templateId?: string | undefined
+  /** Base of the generated `base-临时#N` handle; defaults to the source handle or template label. */
+  readonly handleBase?: string | undefined
+  readonly description?: string | undefined
+  readonly model?: AgentTeamModelSelection | undefined
+}
+
+/** Human intent to dispatch one ephemeral Member into one existing Thread. */
+export interface AgentTeamCreateEphemeralMemberRequest extends AgentTeamEphemeralDispatchSpec {
+  readonly requestId: AgentTeamRequestId
+  readonly workspaceId: WorkspaceId
+  readonly threadRef: AgentTeamThreadRef
+}
+
+/** Result of dispatching an ephemeral Member: the durable receipt and its live Client row. */
+export interface AgentTeamCreateEphemeralMemberResult extends AgentTeamMemberResult {
+  readonly workspaceIds: readonly WorkspaceId[]
 }
 
 /** Human intent to rename one Project's display facts. */

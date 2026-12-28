@@ -11,6 +11,8 @@ import type {
   AgentTeamProjectOwnerResult,
   AgentTeamProjectRef,
   AgentTeamClientMemberStatus,
+  AgentTeamCreateEphemeralMemberRequest,
+  AgentTeamCreateEphemeralMemberResult,
   AgentTeamCreateProjectRequest,
   AgentTeamCreateProjectResult,
   AgentTeamInbox,
@@ -221,6 +223,7 @@ export type TeamConversationProps = PropsRuntime<'main'> & PropsLocale<'team'> &
   /** Main stream: post, read, page, and start Threads (owners only). */
   postMainMessage: (request: AgentTeamPostMainMessageRequest) => Promise<RemoteResult<AgentTeamPostMainMessageResult>>
   startThread: (request: AgentTeamStartThreadRequest) => Promise<RemoteResult<AgentTeamStartThreadResult>>
+  createEphemeralMember: (request: AgentTeamCreateEphemeralMemberRequest) => Promise<RemoteResult<AgentTeamCreateEphemeralMemberResult>>
   readMainStream: (request: AgentTeamMainStreamReadRequest) => Promise<RemoteResult<AgentTeamMainStreamReadResult>>
   mainStreamHistory: (request: AgentTeamMainStreamHistoryRequest) => Promise<RemoteResult<AgentTeamMainStreamHistory>>
   reply: (request: AgentTeamReplyRequest) => Promise<RemoteResult<AgentTeamReplyResult>>

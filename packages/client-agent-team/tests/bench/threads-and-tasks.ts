@@ -14,6 +14,14 @@ export interface SeededMessage {
   readonly mentions?: readonly string[]
 }
 
+export interface EphemeralDispatchSpecLike {
+  readonly sourceMemberId?: string
+  readonly templateId?: string
+  readonly handleBase?: string
+  readonly description?: string
+  readonly model?: { readonly provider: string; readonly model: string }
+}
+
 export function buildInitialSeedState(options?: {
   readonly seedTaskRef?: string
   readonly seedThreadRef?: string
@@ -109,6 +117,7 @@ export function createThreadsAndTasksDouble(deps: {
   getProjects: () => Array<Record<string, unknown>>
   getMemberships: () => Array<Record<string, unknown>>
   getOwners: () => Array<{ projectRef: string; memberId: string }>
+  seedEphemeralForThread?: (spec: EphemeralDispatchSpecLike, threadRef: string, projectRef: string, workspaceId: string) => { memberId: string; handle: string } | undefined
   getMainEntries: () => MainStreamSeedEntry[]
   setMainEntries: (next: MainStreamSeedEntry[]) => void
   clearInboxForThread: (threadRef: string | undefined) => void
@@ -142,12 +151,15 @@ export function createThreadsAndTasksDouble(deps: {
   }))
 
   let startedThreadCount = 0
-  const startThread = vi.fn(async (request: { requestId: string; kind: 'discussion' | 'task'; body: string; projectRef: string; attachments?: readonly string[] }) => {
+  const startThread = vi.fn(async (request: { requestId: string; workspaceId?: string; kind: 'discussion' | 'task'; body: string; projectRef: string; attachments?: readonly string[]; ephemeral?: EphemeralDispatchSpecLike }) => {
     startedThreadCount += 1
     const mainEntries = deps.getMainEntries()
     const sequence = (mainEntries.at(-1)?.sequence ?? 0) + 1
     const asTask = request.kind === 'task'
     const attachments = (request.attachments ?? []).map(id => ({ attachmentId: id, name: `file-${id}.png`, byteSize: 8, mediaType: 'image/png' }))
+    const ephemeral = request.ephemeral === undefined
+      ? undefined
+      : deps.seedEphemeralForThread?.(request.ephemeral, 'thread:1', request.projectRef, request.workspaceId ?? 'w1')
     const message = {
       messageRef: `message:${1 + startedThreadCount}`,
       projectRef: request.projectRef,
@@ -161,8 +173,20 @@ export function createThreadsAndTasksDouble(deps: {
       occurredAt: '2026-08-21T10:00:00.000Z',
     }
     const task = asTask ? { taskRef: 'task:1', projectRef: request.projectRef, threadRef: 'thread:1', status: 'todo', resolution: 'open', accountable: 'member:human' } : undefined
-    const thread = { threadRef: 'thread:1', ...(asTask ? { taskRef: 'task:1' } : {}), revision: sequence }
-    viewItems = [{ message, mentions: [], ...(task === undefined ? {} : { task, taskNumber: 1 }), thread, liveClaimOwners: [], messageCount: 1, lastActivityAt: message.occurredAt }]
+    const thread = { threadRef: 'thread:1', ...(asTask ? { taskRef: 'task:1' } : {}), revision: sequence + (ephemeral === undefined ? 0 : 1) }
+    const anchorItem = { message, mentions: [], ...(task === undefined ? {} : { task, taskNumber: 1 }), thread, liveClaimOwners: [], messageCount: ephemeral === undefined ? 1 : 2, lastActivityAt: message.occurredAt }
+    const ephemeralReply = ephemeral === undefined ? undefined : {
+      ...anchorItem,
+      message: {
+        ...message,
+        messageRef: `message:${1 + startedThreadCount}:ephemeral`,
+        body: `@${ephemeral.handle} 请参与本帖`,
+        topLevel: false,
+        sequence: sequence + 1,
+      },
+      mentions: [ephemeral.handle],
+    }
+    viewItems = ephemeralReply === undefined ? [anchorItem] : [anchorItem, ephemeralReply]
     const card = {
       threadRef: 'thread:1',
       anchor: { messageRef: message.messageRef, sender: 'member:human', preview: request.body, sequence, occurredAt: message.occurredAt },

@@ -27,7 +27,7 @@ function deliverableRecipients(
   ])].sort()
 }
 
-export function TeamComposer({ members, followerMemberIds, projectMemberIds, ownerMemberIds, drafts, draftKey, pending, notice, error, onEdit, onSubmit, placeholder, pendingFiles, onFilesChange, replyTo, onCancelReply, toolbarExtra, t }: {
+export function TeamComposer({ members, followerMemberIds, projectMemberIds, ownerMemberIds, drafts, draftKey, pending, notice, error, onEdit, onSubmit, placeholder, pendingFiles, onFilesChange, replyTo, onCancelReply, toolbarExtra, onEphemeralClick, t }: {
   readonly members: readonly AgentTeamClientMemberStatus[]
   /** Current Thread followers; the Thread surface passes them so they form this Thread's group. */
   readonly followerMemberIds?: ReadonlySet<AgentTeamMemberId>
@@ -52,6 +52,8 @@ export function TeamComposer({ members, followerMemberIds, projectMemberIds, own
   readonly onCancelReply?: (() => void) | undefined
   /** Extra controls after the attach button, for surfaces whose send has modes. */
   readonly toolbarExtra?: ReactNode
+  /** Opens the one-click ephemeral dispatch dialog from this composer's toolbar. */
+  readonly onEphemeralClick?: (() => void) | undefined
   readonly t: TeamConversationProps['t']
 }) {
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -213,6 +215,9 @@ export function TeamComposer({ members, followerMemberIds, projectMemberIds, own
             </Tooltip>
           </>
         )}
+        {onEphemeralClick !== undefined && <button type="button" className={css.asTaskPill} disabled={pending} title={t('dispatchEphemeral')} aria-label={t('dispatchEphemeral')} onClick={onEphemeralClick}>
+          <span className={css.asTaskLabel}>{t('dispatchEphemeralShort')}</span>
+        </button>}
         {toolbarExtra}
         <button
           type="submit"

@@ -798,3 +798,34 @@
   line-height: 16px;
   margin: 0;
 }
+
+/* Ephemeral Members carry a compact status badge in the row's trailing track; the grid declares that track only when the badge exists. */
+.agentSelect:has(.ephemeralBadge) {
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+}
+.agentSelectStatic {
+  cursor: default;
+}
+.ephemeralBadge {
+  align-items: center;
+  background: var(--dsw-alias-interactive-bg-hover);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 999px;
+  color: var(--dsw-alias-label-secondary);
+  display: inline-flex;
+  flex: none;
+  font-size: 10px;
+  line-height: 14px;
+  padding: 1px 5px;
+  white-space: nowrap;
+}
+.archivedEphemerals {
+  margin: 8px 0 0;
+}
+.archivedSummary {
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 18px;
+  padding: 4px;
+}
