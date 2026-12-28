@@ -83,7 +83,7 @@ import { subscriptionDomainSpec } from './subscription-store.ts'
 import { ManagerSessionStore, managerSessionDomainSpec } from './manager-session-store.ts'
 import { MANAGER_BUNDLED_SKILLS_DIRECTORY, ManagerSessionRuntime } from './manager-session.ts'
 import type { ManagerPrivateMemory } from './manager-context.ts'
-import { workspaceRulesFile, type WorkspaceRulesScope } from './workspace-rules-context.ts'
+import { readWorkspaceRulesDocument, workspaceRulesFile, writeWorkspaceRulesDocument, type WorkspaceRulesScope } from './workspace-rules-context.ts'
 import { MEMBER_SESSION_PRESET_ID } from './manager-tool-policy.ts'
 import { INITIAL_CHECKPOINT, SubscriptionScheduler, type SubscriptionCheckpoint, type SubscriptionRunOutcome } from './subscription-runtime.ts'
 import { baselineIdsOf, failureCategory, failureTail, missingCredentials, probeShellFamily, runSubscriptionScript, type ShellFamilyProbe, type SubscriptionCredentials, type SubscriptionRunCategory, type SubscriptionRunReport, type SubscriptionShellExecutor } from './subscription-runner.ts'
@@ -149,6 +149,9 @@ import type {
   AgentTeamGetHumanAvatarResult,
   AgentTeamHumanProfileRequest,
   AgentTeamSidebarOrderRequest,
+  AgentTeamWorkspaceRulesRequest,
+  AgentTeamWorkspaceRulesResult,
+  AgentTeamWorkspaceRulesUpdateRequest,
   AgentTeamSidebarOrderResult,
   AgentTeamSidebarOrderWriteRequest,
   AgentTeamHumanProfileResult,
@@ -3045,6 +3048,39 @@ export default class AgentTeam extends TypertRemoteService {
     // Address only this list so other Workspaces' lists and sibling settings survive the write.
     await settings.mutate(HUMAN_PROFILE_SETTINGS_NAMESPACE, [{ op: 'set', path: ['sidebarOrder', 'lists', request.key], value: refs }])
     return Object.freeze({ lists: readableSidebarOrders({ ...this.config.sidebarOrder.get().lists, [request.key]: refs }) })
+  }
+
+  /**
+   * Human-only read of one Workspace's `rules.md`, the file every Member of
+   * that Workspace reads at each step. The result carries the digest the
+   * Human's next write presents, so a stale editor cannot overwrite a
+   * concurrent edit.
+   */
+  @Remote('getWorkspaceRules')
+  async getWorkspaceRules(request: AgentTeamWorkspaceRulesRequest): Promise<AgentTeamWorkspaceRulesResult> {
+    this.requireWorkspace(request.workspaceId)
+    const file = workspaceRulesFile(dshHomePath('agent-team'), request.workspaceId)
+    return Object.freeze(await readWorkspaceRulesDocument(file))
+  }
+
+  /**
+   * Human-only replace of one Workspace's `rules.md`. The injection path is
+   * untouched: the next step reads the same file. A write over the context
+   * budget or against a stale digest is refused with a typed error and leaves
+   * the stored file as it was.
+   */
+  @Remote('setWorkspaceRules')
+  async setWorkspaceRules(request: AgentTeamWorkspaceRulesUpdateRequest): Promise<AgentTeamWorkspaceRulesResult> {
+    this.humanCall(request.workspaceId)
+    const file = workspaceRulesFile(dshHomePath('agent-team'), request.workspaceId)
+    const outcome = await writeWorkspaceRulesDocument(file, request.text, request.expectedDigest)
+    if (outcome.kind === 'too-large') {
+      throw new RemoteError('team/workspace-rules-too-large', `Workspace rules are ${outcome.byteSize} bytes, above the ${outcome.maxBytes}-byte budget`, { byteSize: outcome.byteSize, maxBytes: outcome.maxBytes })
+    }
+    if (outcome.kind === 'conflict') {
+      throw new RemoteError('team/workspace-rules-conflict', 'the Workspace rules file changed since it was read', { digest: outcome.document.digest })
+    }
+    return Object.freeze(outcome.document)
   }
 
   @Remote('reply')

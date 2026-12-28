@@ -15,5 +15,9 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'settings/rejected': { readonly ns: string }
     /** A Human-profile write did not settle at the revision it read; the Client must re-read before another write. */
     'team/human-profile-write-uncertain': { readonly expectedFence: string }
+    /** A Workspace rules write carried more bytes than the context budget allows. */
+    'team/workspace-rules-too-large': { readonly byteSize: number; readonly maxBytes: number }
+    /** A Workspace rules file changed since the Human read it; the new text was not written. */
+    'team/workspace-rules-conflict': { readonly digest: string }
   }
 }

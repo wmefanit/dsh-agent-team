@@ -13,8 +13,8 @@
  */
 
 import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, type ContextFormed, type UserMessage } from '@deepseek-ai/dsh-llm'
@@ -117,6 +117,67 @@ function digestOf(value: string | Buffer): string {
 
 function stateDigest(state: WorkspaceRulesState): string {
   return state.kind === 'file' ? digestOf(state.raw) : state.kind
+}
+
+/**
+ * One Workspace's rules as the Human edit surface reads them: the whole text,
+ * its size against the budget, and a digest of the bytes that were read.
+ */
+export interface WorkspaceRulesDocument {
+  readonly text: string
+  readonly byteSize: number
+  readonly maxBytes: number
+  readonly exists: boolean
+  /** Digest of the bytes read; a write names it so a concurrent edit is refused instead of silently overwritten. */
+  readonly digest: string
+}
+
+function documentOf(state: WorkspaceRulesState): WorkspaceRulesDocument {
+  return state.kind === 'file'
+    ? { text: state.raw.toString('utf8'), byteSize: state.raw.byteLength, maxBytes: WORKSPACE_RULES_MAX_BYTES, exists: true, digest: stateDigest(state) }
+    : { text: '', byteSize: 0, maxBytes: WORKSPACE_RULES_MAX_BYTES, exists: false, digest: stateDigest(state) }
+}
+
+/** Read one Workspace's rules for the Human seat; an unreadable file is a failure, an absent one is an empty document. */
+export async function readWorkspaceRulesDocument(file: string): Promise<WorkspaceRulesDocument> {
+  const state = await readWorkspaceRules(file)
+  if (state.kind === 'unreadable') throw new Error(`Workspace rules file '${file}' cannot be read`)
+  return documentOf(state)
+}
+
+/** What one write of a Workspace's rules found; the caller turns the two refusals into its own error shape. */
+export type WorkspaceRulesWrite =
+  | { readonly kind: 'written'; readonly document: WorkspaceRulesDocument }
+  /** The file changed since `expectedDigest` was read; the document carries what is stored now. */
+  | { readonly kind: 'conflict'; readonly document: WorkspaceRulesDocument }
+  /** The text exceeds the context budget every participating Member pays on every generation. */
+  | { readonly kind: 'too-large'; readonly byteSize: number; readonly maxBytes: number }
+
+/**
+ * Replace one Workspace's rules text. The injection path is untouched: this
+ * writes the same file the Host reads at every step. The bytes are staged
+ * beside the target and renamed over it, so an interrupted write never leaves
+ * a half-written rules file for the next step to inject.
+ */
+export async function writeWorkspaceRulesDocument(
+  file: string,
+  text: string,
+  expectedDigest: string | undefined,
+): Promise<WorkspaceRulesWrite> {
+  const bytes = Buffer.from(text, 'utf8')
+  if (bytes.byteLength > WORKSPACE_RULES_MAX_BYTES) {
+    return { kind: 'too-large', byteSize: bytes.byteLength, maxBytes: WORKSPACE_RULES_MAX_BYTES }
+  }
+  if (expectedDigest !== undefined) {
+    const state = await readWorkspaceRules(file)
+    if (state.kind === 'unreadable') throw new Error(`Workspace rules file '${file}' cannot be read`)
+    if (stateDigest(state) !== expectedDigest) return { kind: 'conflict', document: documentOf(state) }
+  }
+  await mkdir(dirname(file), { recursive: true })
+  const staged = `${file}.${process.pid}.${Date.now()}.tmp`
+  await writeFile(staged, bytes)
+  await rename(staged, file)
+  return { kind: 'written', document: await readWorkspaceRulesDocument(file) }
 }
 
 async function workspaceRulesMessages(agent: Agent, scope: WorkspaceRulesScope): Promise<UserMessage[]> {
